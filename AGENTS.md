@@ -27,8 +27,9 @@ feel like an actual gaming console operating system, not a generic emulator laun
 
 - Home
 - My Games
-- Favorites
-- Recently Played
+- Favorites (recently played games are a row on Home, and My Games can
+  sort by last played)
+- Achievements
 - Settings
 
 ## Game library

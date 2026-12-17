@@ -24,7 +24,10 @@ pub enum ControllerEvent {
     LeftShoulder,
     /// RB — right shoulder (section forward).
     RightShoulder,
+    /// Start (Menu) — play the selected game.
     Start,
+    /// Right stick click (R3) — switch the library view.
+    RightStick,
     /// Keyboard V shortcut for the library view.
     ViewShortcut,
     Back,
@@ -58,6 +61,7 @@ pub(super) const BTN_DPAD_LEFT: u16 = 0x0004;
 pub(super) const BTN_DPAD_RIGHT: u16 = 0x0008;
 pub(super) const BTN_START: u16 = 0x0010;
 pub(super) const BTN_BACK: u16 = 0x0020;
+pub(super) const BTN_RIGHT_THUMB: u16 = 0x0080;
 pub(super) const BTN_LEFT_SHOULDER: u16 = 0x0100;
 pub(super) const BTN_RIGHT_SHOULDER: u16 = 0x0200;
 pub(super) const BTN_A: u16 = 0x1000;
@@ -219,6 +223,9 @@ impl ControllerProcessor {
         if pressed & BTN_BACK != 0 {
             events.push(ControllerEvent::Back);
         }
+        if pressed & BTN_RIGHT_THUMB != 0 {
+            events.push(ControllerEvent::RightStick);
+        }
 
         // Exit combo: all bits of the mask currently held → fire once.
         // Re-arms as soon as any button is released.
@@ -369,6 +376,14 @@ mod tests {
         p.poll(0, &sample(0), 48);
         let ev = p.poll(0, &sample(BTN_A), 64);
         assert_eq!(ev, vec![ControllerEvent::A]);
+    }
+
+    #[test]
+    fn right_stick_click_and_start_are_separate() {
+        let mut p = primed();
+        assert_eq!(p.poll(0, &sample(BTN_RIGHT_THUMB), 16), vec![ControllerEvent::RightStick]);
+        p.poll(0, &sample(0), 32);
+        assert_eq!(p.poll(0, &sample(BTN_START), 48), vec![ControllerEvent::Start]);
     }
 
     #[test]

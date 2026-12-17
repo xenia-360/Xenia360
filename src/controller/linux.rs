@@ -13,7 +13,7 @@ use evdev::{AbsInfo, AbsoluteAxisCode, Device, EventSummary, KeyCode, Synchroniz
 use super::Shutdown;
 use super::input::{
     BTN_A, BTN_B, BTN_BACK, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT, BTN_DPAD_UP,
-    BTN_LEFT_SHOULDER, BTN_RIGHT_SHOULDER, BTN_START, BTN_X, BTN_Y, ControllerEvent,
+    BTN_LEFT_SHOULDER, BTN_RIGHT_SHOULDER, BTN_RIGHT_THUMB, BTN_START, BTN_X, BTN_Y, ControllerEvent,
     ControllerProcessor, RawSample,
 };
 
@@ -208,6 +208,7 @@ impl GamepadInput {
             KeyCode::BTN_TR => BTN_RIGHT_SHOULDER,
             KeyCode::BTN_START => BTN_START,
             KeyCode::BTN_SELECT => BTN_BACK,
+            KeyCode::BTN_THUMBR => BTN_RIGHT_THUMB,
             KeyCode::BTN_DPAD_UP => BTN_DPAD_UP,
             KeyCode::BTN_DPAD_DOWN => BTN_DPAD_DOWN,
             KeyCode::BTN_DPAD_LEFT => BTN_DPAD_LEFT,
@@ -269,6 +270,13 @@ mod tests {
         input.xbox_letter_codes = true;
         input.set_key(KeyCode::BTN_NORTH, true);
         assert_eq!(input.sample().buttons, BTN_X);
+    }
+
+    #[test]
+    fn right_stick_click_maps_to_right_thumb() {
+        let mut input = GamepadInput::default();
+        input.set_key(KeyCode::BTN_THUMBR, true);
+        assert_eq!(input.sample().buttons, BTN_RIGHT_THUMB);
     }
 
     #[test]

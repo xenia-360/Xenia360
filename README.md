@@ -32,7 +32,7 @@ emulator is downloaded from its official release page when you ask for it.
 ## Features
 
 **The dashboard**
-- Home, My Games, Favorites, Recently Played and Settings, switched with LB / RB.
+- Home, My Games, Favorites, Achievements and Settings, switched with LB / RB.
 - Cover carousel with depth and animated selection, or a grid view.
 - Each game's own background art fades in as you browse.
 - Search with an on-screen keyboard, sorting, favorites and playtime tracking.
@@ -61,7 +61,7 @@ emulator is downloaded from its official release page when you ask for it.
 
 **Made for the couch**
 - Every screen works with an Xbox controller: A select, B back, X details, Y search, LB / RB
-  sections, START view, plus dead zones and auto-repeat.
+  sections, START play, R3 (right stick click) view, plus dead zones and auto-repeat.
 - Native XInput on Windows; evdev with hot-plug on Linux. Keyboard and mouse work everywhere.
 - Adds itself to Steam as a non-Steam game, with artwork, for Steam Deck-style setups.
 

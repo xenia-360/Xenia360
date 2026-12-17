@@ -104,6 +104,9 @@ pub struct AppSettings {
     /// Interface sound volume: an index into `sound::LEVELS` (0 = Off).
     #[serde(default = "default_ui_sounds")]
     pub ui_sounds: u8,
+    /// Dashboard in a normal window instead of fullscreen (the default).
+    #[serde(default)]
+    pub windowed: bool,
     /// Gamer pictures this dashboard wrote, by profile XUID.
     #[serde(default)]
     pub gamerpics: std::collections::HashMap<String, GamerpicChoice>,
@@ -139,6 +142,7 @@ impl Default for AppSettings {
             update_checked_at: 0,
             theme_silver: false,
             ui_sounds: default_ui_sounds(),
+            windowed: false,
             gamerpics: Default::default(),
         }
     }

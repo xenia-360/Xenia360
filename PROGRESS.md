@@ -2,6 +2,77 @@
 
 > Newest entries first. Every agent session must append here.
 
+## 2026-12-17 — 0.1.5 released
+
+- Version 0.1.5: the Achievements section, Start plays / R3 switches the
+  view, the Recently Played section removed, and Display mode. Released as
+  GitHub release v0.1.5 with the Linux tar.gz and the Windows zip, so 0.1.4
+  installs are offered the update.
+
+## 2026-12-17 — Display mode: Fullscreen / Window
+
+- Settings › Appearance › Display mode (row 26, between Interface sounds
+  and Update Xenia360). Fullscreen stays the default; Window opens a normal
+  1280×720 window (resizable, at least 960×540 through the root
+  `min-width` / `min-height`). Stored as `AppSettings.windowed`.
+  Slint 1.19.1 `Window::set_fullscreen` / `set_maximized` / `set_size`
+  (checked in the i-slint-core source). No shortcut, no Guide entry.
+- Tests: 162 pass. Windows GNU check clean. Seen in an isolated session:
+  the row toggles and resizes the window to 1280×720 with the layout
+  scaled; under a real KWin the window mode starts as a normal 1280×720
+  window and the default starts with _NET_WM_STATE_FULLSCREEN.
+
+## 2026-12-17 — Recently Played section removed
+
+- Home already shows a Recently Played row and My Games sorts by last
+  played, so the section duplicated them (the NXE had no such channel
+  either). Sections are now 0 Home, 1 My Games, 2 Favorites,
+  3 Achievements, 4 Settings; the Guide's Games tab lost its row
+  (`GUIDE_ROWS` [6, 4, 4]); `sort_view` no longer takes a section. Play
+  history is unchanged. Header spacing and tab sizes back to 26 / 40 / 17.
+- AGENTS.md, README and the plan updated.
+- XBLIG (asked by a user): not listed on purpose. Xenia names the types
+  (xbox.h: XNA Community 0x3000, XNA 0xE0000, Community Game 0x2000000)
+  but starts a package by running the `default.xex` inside it
+  (emulator.cc LaunchStfsContainer / FindLaunchModule), and indie games
+  run on the XNA framework instead. Canary and Edge don't run them.
+- Tests: 162 pass. Windows GNU check clean. Seen at 1920×1080: header in
+  every section, Guide rows, Search and Settings from the Guide.
+
+## 2026-12-17 — Start plays everywhere, R3 switches the view
+
+- Start (Menu) now plays the selected game in My Games, Favorites and
+  Recently Played too, as it already did on Home and the game page. The
+  carousel / grid switch moved to the right stick click (R3; XInput
+  `XINPUT_GAMEPAD_RIGHT_THUMB` 0x0080, evdev `BTN_THUMBR`), new
+  `ControllerEvent::RightStick`. Keyboard V and the toggle still work.
+  R3 was unused (the exit combo can't name stick clicks).
+- Footer: "START Play" in every library section, "R3 View". README updated.
+- Tests: 162 pass (new: R3 event, evdev mapping). Windows GNU check clean.
+  Footer seen at 1280×720.
+
+## 2026-12-17 — Achievements section
+
+- New dashboard section "Achievements" (sections are now Home, My Games,
+  Favorites, Recently Played, Achievements, Settings; `SECTION_ACHIEVEMENTS`
+  = 4, `SECTION_SETTINGS` = 5). Also in the Guide's Games tab, with the
+  gamerscore beside it.
+- `src/app/achievements_page.rs`: reads the active build's profile GPD on a
+  worker. Left: the profile card (gamerscore of total, achievements, games
+  played) and the games played, newest first (cover from the library or
+  the GPD icon, score, progress bar, last played). Right: the chosen game's
+  achievements in two columns with a detail bar for the focused one.
+  Controller: Up/Down pick a game, A/Right enter the achievements, B/Left
+  leave them, X opens the game page, LB/RB switch sections. Mouse clicks
+  work on games and cards. Stale loads are dropped by a generation number.
+- `achievements.rs`: `PlayedTitle.last_played` from the title record's
+  FILETIME at 0x20 (layout per Canary `gpd_info.h`).
+- Header tabs tightened so six tabs fit at 720p and 1080p.
+- Tests: 160 pass (new: order, numbers, grid moves). Windows GNU check clean
+  (also `--tests`). Seen in an isolated session at 1920×1080 (Dark) and
+  1280×720 (Silver): list, cards, detail bar, B, X to the game page and the
+  Guide entry all work. Not yet run on Windows.
+
 ## 2026-12-14 — 0.1.4: Xenia360 updates itself
 
 - `src/selfupdate.rs`: reads the latest GitHub release, picks this

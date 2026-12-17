@@ -25,7 +25,7 @@ use crate::library::cache::{Cache, GameRow};
 use crate::library::metadata::{self, GameMetadata, MetadataProvider};
 use crate::library::{self, scanner, xboxunity};
 use crate::sound::Sfx;
-use crate::{AchievementEntry, AppWindow, GameEntry, HomeShelf, HomeTile, PatchEntry, ViewMode};
+use crate::{AchGame, AchievementEntry, AppWindow, GameEntry, HomeShelf, HomeTile, PatchEntry, ViewMode};
 // The `nxe-theme` global (ui/theme.slint), re-exported by ui/app.slint.
 use crate::nxe_theme as NxeTheme;
 
@@ -43,6 +43,7 @@ struct RunningGame {
 }
 
 /// Shared, thread-safe application state.
+mod achievements_page;
 mod update;
 
 struct UiState {
@@ -108,6 +109,8 @@ struct UiState {
     xenia_downloading: bool,
     /// Settings › Update Xenia360.
     self_update: update::SelfUpdate,
+    /// Dashboard › Achievements.
+    ach_page: achievements_page::AchPage,
     /// Handle to the Tokio runtime (created in main.rs) that runs all
     /// background work: scans, metadata fetches, dialogs, process waits.
     rt: tokio::runtime::Handle,
@@ -127,9 +130,6 @@ impl UiState {
 
 pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     ui.set_native_controller_supported(cfg!(any(windows, target_os = "linux")));
-    // Console-style: borderless fullscreen.
-    ui.window().set_fullscreen(true);
-
     let data_dir = app_data_dir();
     if let Err(e) = std::fs::create_dir_all(&data_dir) {
         eprintln!("xenia360: cannot create data dir {}: {e}", data_dir.display());
@@ -157,6 +157,10 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     ui.global::<NxeTheme>().set_silver(settings.theme_silver);
     ui.set_ui_sounds(crate::sound::level_name(settings.ui_sounds).into());
     crate::sound::init(settings.ui_sounds);
+    // Console-style borderless fullscreen unless Settings › Display mode
+    // asks for a window.
+    ui.set_windowed(settings.windowed);
+    ui.window().set_fullscreen(!settings.windowed);
 
     // Prefer the saved executable. If it is unavailable, look for a portable
     // installation, including builds downloaded by the dashboard itself.
@@ -219,6 +223,7 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         scan_generation: 0,
         xenia_downloading: false,
         self_update: Default::default(),
+        ach_page: Default::default(),
         xs_game: None,
         value_edit: None,
         rt,
@@ -462,7 +467,9 @@ fn nav_sound(ev: ControllerEvent, before: &NavState, after: &NavState) -> Option
         E::LeftShoulder | E::RightShoulder => changed.then_some(Sfx::Tab),
         E::Up | E::Down | E::Left | E::Right => changed.then_some(Sfx::Move),
         // On the game page X imports artwork and Y favorites in place.
-        E::X | E::Y | E::ViewShortcut if changed || before.details => Some(Sfx::Select),
+        E::X | E::Y | E::ViewShortcut | E::RightStick if changed || before.details => {
+            Some(Sfx::Select)
+        }
         _ => None,
     }
 }
@@ -633,8 +640,13 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
         return;
     }
 
+    if ui.get_section_index() == SECTION_ACHIEVEMENTS {
+        achievements_page::handle(ui, state, ev);
+        return;
+    }
+
     // Settings section: row navigation (LB/RB still switch sections).
-    if ui.get_section_index() == 4 {
+    if ui.get_section_index() == SECTION_SETTINGS {
         match ev {
             ControllerEvent::LeftShoulder => switch_section(ui, state, -1),
             ControllerEvent::RightShoulder => switch_section(ui, state, 1),
@@ -701,7 +713,9 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
         }
         ControllerEvent::LeftShoulder => switch_section(ui, state, -1),
         ControllerEvent::RightShoulder => switch_section(ui, state, 1),
-        ControllerEvent::Start | ControllerEvent::ViewShortcut => toggle_view_mode(ui, state),
+        // Start plays the selected game, as on Home; R3 (or V) switches the view.
+        ControllerEvent::Start => launch_game(ui, state, ui.get_selected_index()),
+        ControllerEvent::RightStick | ControllerEvent::ViewShortcut => toggle_view_mode(ui, state),
         ControllerEvent::Combo
         | ControllerEvent::Connected(_)
         | ControllerEvent::Disconnected(_)
@@ -767,9 +781,9 @@ fn activate_guide(ui: &AppWindow, state: &Shared, action: i32) {
         (0, 1) => go(0),
         (0, 2) => go(1),
         (0, 3) => go(2),
-        (0, 4) => go(3),
+        (0, 4) => go(SECTION_ACHIEVEMENTS),
         (0, 5) => {
-            if ui.get_section_index() == 4 {
+            if ui.get_section_index() >= SECTION_ACHIEVEMENTS {
                 go(1);
             }
             ui.set_guide_open(false);
@@ -780,9 +794,9 @@ fn activate_guide(ui: &AppWindow, state: &Shared, action: i32) {
         (1, 0) => switch_xenia_build(ui, state),
         (1, 1) => action_download_xenia(state, &weak, Build::Canary),
         (1, 2) => action_download_xenia(state, &weak, Build::Edge),
-        (1, 3) => go(4),
+        (1, 3) => go(SECTION_SETTINGS),
         // System
-        (2, 0) => go(4),
+        (2, 0) => go(SECTION_SETTINGS),
         (2, 1) => {
             ui.set_guide_open(false);
             action_rescan(state, &weak);
@@ -808,6 +822,25 @@ fn cycle_ui_sounds(ui: &AppWindow, state: &Shared) {
     crate::sound::set_level(level as u8);
     ui.set_ui_sounds(crate::sound::level_name(level as u8).into());
     crate::sound::play(Sfx::Select);
+}
+
+/// Switch the dashboard between fullscreen and a normal window, and
+/// remember it. A new window opens at the dashboard's 1280×720 design size.
+fn toggle_window_mode(ui: &AppWindow, state: &Shared) {
+    let mut st = state.lock().unwrap();
+    st.settings.windowed = !st.settings.windowed;
+    let windowed = st.settings.windowed;
+    if let Err(error) = st.settings.save(&st.cache) {
+        ui.set_status_message(format!("Could not save the display mode: {error}").into());
+    }
+    drop(st);
+    ui.set_windowed(windowed);
+    let window = ui.window();
+    window.set_fullscreen(!windowed);
+    if windowed {
+        window.set_maximized(false);
+        window.set_size(slint::LogicalSize::new(1280.0, 720.0));
+    }
 }
 
 /// Switch between the Dark and Silver dashboard themes and remember it.
@@ -1115,8 +1148,9 @@ const KB_DONE: i32 = 44;
 /// Settings focus order. Existing row IDs are kept stable in the UI.
 // 1 opens the Xenia settings page (2-6 and 15-17 were its rows once).
 // 20 adds or removes the Steam shortcut.
-// 25 updates Xenia360 itself.
-const SETTINGS_ORDER: [i32; 18] = [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 7, 8, 9, 10, 19, 24, 25];
+// 25 updates Xenia360 itself. 26 switches fullscreen / window.
+const SETTINGS_ORDER: [i32; 19] =
+    [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 7, 8, 9, 10, 19, 24, 26, 25];
 
 /// Flat keyboard index → (row, column).
 fn kb_locate(index: i32) -> (usize, usize) {
@@ -1339,6 +1373,7 @@ fn activate_settings_row(ui: &AppWindow, state: &Shared) {
         23 => open_gamerpic_picker(ui, state),
         24 => cycle_ui_sounds(ui, state),
         25 => update::activate(ui, state),
+        26 => toggle_window_mode(ui, state),
         _ => {}
     }
 }
@@ -2616,6 +2651,48 @@ struct AchievementCard {
     icon: Option<Pixels>,
 }
 
+/// One game's achievement cards, icons decoded (call on a worker). Icons
+/// the profile lacks come from the game's own files (`game`), shown only
+/// once unlocked.
+fn achievement_cards(
+    title: &emulator::achievements::TitleAchievements,
+    game: Option<&emulator::achievements::GameSpa>,
+) -> Vec<AchievementCard> {
+    title
+        .achievements
+        .iter()
+        .map(|a| {
+            let icon = title
+                .image(a.image_id)
+                .or_else(|| game.and_then(|g| g.achievements.image(a.image_id)))
+                .filter(|_| a.unlocked)
+                .and_then(|png| image::load_from_memory(png).ok())
+                .map(|img| {
+                    let rgba = img.into_rgba8();
+                    Pixels::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height())
+                });
+            let (name, detail, date) = achievement_text(a);
+            AchievementCard { name, detail, date, score: a.gamerscore, unlocked: a.unlocked, icon }
+        })
+        .collect()
+}
+
+/// Cards as the UI shows them (on the UI thread).
+fn achievement_entries(cards: Vec<AchievementCard>) -> Vec<AchievementEntry> {
+    cards
+        .into_iter()
+        .map(|card| AchievementEntry {
+            name: card.name.into(),
+            detail: card.detail.into(),
+            date: card.date.into(),
+            score: format!("{} G", card.score).into(),
+            unlocked: card.unlocked,
+            has_icon: card.icon.is_some(),
+            icon: card.icon.map(slint::Image::from_rgba8).unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// Read the selected game's achievements from the profile and show them on
 /// the Achievements tab. Icons are decoded on the worker.
 fn load_achievements(ui: &AppWindow, state: &Shared) {
@@ -2642,25 +2719,7 @@ fn load_achievements(ui: &AppWindow, state: &Shared) {
         // it; its icons also fill in unlocked ones the profile lacks.
         let game = library::gameinfo::spa(&tid, Path::new(&row.path));
         let title = played.or_else(|| game.as_ref().map(|g| g.achievements.clone()));
-        let cards: Vec<AchievementCard> = title
-            .iter()
-            .flat_map(|title| {
-                let game = game.as_ref();
-                title.achievements.iter().map(move |a| {
-                    let icon = title
-                        .image(a.image_id)
-                        .or_else(|| game.and_then(|g| g.achievements.image(a.image_id)))
-                        .filter(|_| a.unlocked)
-                        .and_then(|png| image::load_from_memory(png).ok())
-                        .map(|img| {
-                            let rgba = img.into_rgba8();
-                            Pixels::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height())
-                        });
-                    let (name, detail, date) = achievement_text(a);
-                    AchievementCard { name, detail, date, score: a.gamerscore, unlocked: a.unlocked, icon }
-                })
-            })
-            .collect();
+        let cards = title.as_ref().map(|t| achievement_cards(t, game.as_ref())).unwrap_or_default();
         let summary = title.as_ref().map(|t| (t.unlocked(), t.achievements.len(), t.gamerscore()));
         let has_profile = profile.is_some();
         let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -2674,18 +2733,7 @@ fn load_achievements(ui: &AppWindow, state: &Shared) {
             if !current {
                 return;
             }
-            let entries: Vec<AchievementEntry> = cards
-                .into_iter()
-                .map(|card| AchievementEntry {
-                    name: card.name.into(),
-                    detail: card.detail.into(),
-                    date: card.date.into(),
-                    score: format!("{} G", card.score).into(),
-                    unlocked: card.unlocked,
-                    has_icon: card.icon.is_some(),
-                    icon: card.icon.map(slint::Image::from_rgba8).unwrap_or_default(),
-                })
-                .collect();
+            let entries = achievement_entries(cards);
             match summary {
                 Some((unlocked, count, (earned, total))) if count > 0 => {
                     ui.set_ach_unlocked(unlocked as i32);
@@ -3870,9 +3918,13 @@ fn toggle_view_mode(ui: &AppWindow, state: &Shared) {
     }
 }
 
+/// Dashboard sections, left to right: 0 Home, 1 My Games, 2 Favorites
+/// (the library sections), then these two.
+const SECTION_ACHIEVEMENTS: i32 = 3;
+const SECTION_SETTINGS: i32 = 4;
+
 fn switch_section(ui: &AppWindow, state: &Shared, delta: i32) {
-    const SECTIONS: i32 = 5; // Home, My Games, Favorites, Recently Played, Settings
-    let next = (ui.get_section_index() + delta).clamp(0, SECTIONS - 1);
+    let next = (ui.get_section_index() + delta).clamp(0, SECTION_SETTINGS);
     open_section(ui, state, next);
 }
 
@@ -3880,13 +3932,16 @@ fn open_section(ui: &AppWindow, state: &Shared, section: i32) {
     if ui.get_section_index() == section {
         return;
     }
-    if section != 4 {
+    if section < SECTION_ACHIEVEMENTS {
         state.lock().unwrap().last_library_section = section;
     }
     ui.set_section_index(section);
     ui.set_details_open(false);
     apply_filter(ui, state);
-    if section == 4 {
+    if section == SECTION_ACHIEVEMENTS {
+        achievements_page::open(ui, state);
+    }
+    if section == SECTION_SETTINGS {
         refresh_steam_status(ui, state);
     }
 }
@@ -3996,9 +4051,8 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
         .iter()
         .enumerate()
         .filter(|(_, row)| match section {
-            2 => row.favorite,                     // Favorites
-            3 => row.last_played_at.is_some(),    // Recently Played
-            _ => true,                             // Home / My Games
+            2 => row.favorite, // Favorites
+            _ => true,         // Home / My Games
         })
         .filter(|(_, row)| {
             if query.is_empty() {
@@ -4012,7 +4066,7 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
         .collect();
 
     // Sort order (settings row 4) — see `sort_view`.
-    sort_view(&mut view, &rows, sort_mode, section);
+    sort_view(&mut view, &rows, sort_mode);
 
     // Patches: Xenia loads Title-ID-prefixed `*.patch.toml` files from
     // `<storage_root>/patches/` for the active build. The cache relists the
@@ -4200,9 +4254,8 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
 /// Order `view` (indices into `rows`) per the user-selected sort mode.
 ///
 /// `rows` arrives alphabetically from SQL; the stable sorts keep that as the
-/// tiebreak. Recently Played (section 3) falls back to its natural
-/// newest-first order while the mode is still the default Title.
-fn sort_view(view: &mut [usize], rows: &[GameRow], mode: SortMode, section: i32) {
+/// tiebreak.
+fn sort_view(view: &mut [usize], rows: &[GameRow], mode: SortMode) {
     let last_played_desc = |a: &usize, b: &usize| {
         rows[*b]
             .last_played_at
@@ -4210,7 +4263,6 @@ fn sort_view(view: &mut [usize], rows: &[GameRow], mode: SortMode, section: i32)
             .cmp(&rows[*a].last_played_at.unwrap_or(0))
     };
     match mode {
-        SortMode::Title if section == 3 => view.sort_by(last_played_desc),
         SortMode::Title => {} // SQL alphabetical order
         SortMode::LastPlayed => view.sort_by(last_played_desc),
         SortMode::Playtime => {
@@ -5555,6 +5607,23 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
     {
         let weak = weak.clone();
         let state = Arc::clone(&state);
+        ui.on_ag_game_clicked({
+            let weak = weak.clone();
+            let state = Arc::clone(&state);
+            move |index| {
+                if let Some(ui) = weak.upgrade() {
+                    achievements_page::game_clicked(&ui, &state, index);
+                }
+            }
+        });
+        ui.on_ag_card_clicked({
+            let weak = weak.clone();
+            move |index| {
+                if let Some(ui) = weak.upgrade() {
+                    achievements_page::card_clicked(&ui, index);
+                }
+            }
+        });
         ui.on_extra_setting_activated(move |row| {
             if let Some(ui) = weak.upgrade() {
                 ui.set_settings_focus(row);
@@ -5834,6 +5903,7 @@ mod tests {
         rows.dedup();
         assert_eq!(rows.len(), SETTINGS_ORDER.len());
         assert!(SETTINGS_ORDER.contains(&23) && SETTINGS_ORDER.contains(&24));
+        assert!(SETTINGS_ORDER.contains(&26));
     }
 
     #[test]
@@ -5900,25 +5970,16 @@ mod tests {
     }
 
     #[test]
-    fn sort_title_keeps_sql_order_except_recently_played_section() {
+    fn sort_title_keeps_sql_order() {
         // Input arrives alphabetically from SQL (indices ascending).
         let rows = vec![
             srow(0, Some(300), 0, None),
             srow(1, Some(100), 0, None),
             srow(2, None, 0, None),
         ];
-        let mut view = vec![0, 1, 2];
-        // Title mode, normal section: order untouched.
-        sort_view(&mut view, &rows, SortMode::Title, 0);
-        assert_eq!(view, vec![0, 1, 2]);
-        // Title mode, Recently Played: falls back to newest-first.
-        let mut view = vec![0, 1, 2];
-        sort_view(&mut view, &rows, SortMode::Title, 3);
-        assert_eq!(view, vec![0, 1, 2]); // 300 > 100 > none — already so
-        // Shuffle the input to prove the sort actually ran.
-        let mut view = vec![2, 1, 0];
-        sort_view(&mut view, &rows, SortMode::Title, 3);
-        assert_eq!(view, vec![0, 1, 2]);
+        let mut view = vec![2, 0, 1];
+        sort_view(&mut view, &rows, SortMode::Title);
+        assert_eq!(view, vec![2, 0, 1]);
     }
 
     #[test]
@@ -5929,7 +5990,7 @@ mod tests {
             srow(2, None, 0, None),
         ];
         let mut view = vec![0, 1, 2];
-        sort_view(&mut view, &rows, SortMode::LastPlayed, 0);
+        sort_view(&mut view, &rows, SortMode::LastPlayed);
         assert_eq!(view, vec![1, 0, 2]); // 300 > 100 > none
     }
 
@@ -5941,7 +6002,7 @@ mod tests {
             srow(2, None, 0, None),
         ];
         let mut view = vec![0, 1, 2];
-        sort_view(&mut view, &rows, SortMode::Playtime, 0);
+        sort_view(&mut view, &rows, SortMode::Playtime);
         assert_eq!(view, vec![1, 0, 2]);
     }
 
@@ -5954,7 +6015,7 @@ mod tests {
             srow(3, None, 0, Some("2001-01-01")),
         ];
         let mut view = vec![0, 1, 2, 3];
-        sort_view(&mut view, &rows, SortMode::ReleaseDate, 0);
+        sort_view(&mut view, &rows, SortMode::ReleaseDate);
         assert_eq!(view, vec![1, 0, 3, 2]); // 2007 > 2005 > 2001 > undated
     }
 

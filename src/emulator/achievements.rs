@@ -279,6 +279,8 @@ pub struct PlayedTitle {
     pub unlocked: u32,
     pub gamerscore_total: u32,
     pub gamerscore_earned: u32,
+    /// Unix seconds; None when the profile has no date.
+    pub last_played: Option<i64>,
 }
 
 pub fn parse_played(bytes: &[u8]) -> Option<Vec<PlayedTitle>> {
@@ -294,6 +296,7 @@ pub fn parse_played(bytes: &[u8]) -> Option<Vec<PlayedTitle>> {
             unlocked: be32(d, 0x8)?,
             gamerscore_total: be32(d, 0xC)?,
             gamerscore_earned: be32(d, 0x10)?,
+            last_played: unix_time(be64(d, 0x20)?),
             name: strings(&d[TITLE_LEN..], 1).pop().unwrap_or_default(),
         });
     }
@@ -480,7 +483,9 @@ pub(crate) mod tests {
         for value in [0x4D53_082Du32, 79, 4, 1750, 40] {
             d.extend_from_slice(&value.to_be_bytes());
         }
-        d.resize(TITLE_LEN, 0);
+        d.resize(0x20, 0);
+        // 11 Dec 2026 00:00 UTC as a FILETIME.
+        d.extend_from_slice(&((1_796_947_200 + FILETIME_UNIX_DIFF) as u64 * 10_000_000).to_be_bytes());
         d.extend(utf16("Gears of War 2"));
         let played = parse_played(&xdbf(&[(SECTION_TITLE, 0x4D53_082D, d), (3, 7, vec![1, 2])])).unwrap();
         assert_eq!(played, [PlayedTitle {
@@ -490,6 +495,7 @@ pub(crate) mod tests {
             unlocked: 4,
             gamerscore_total: 1750,
             gamerscore_earned: 40,
+            last_played: Some(1_796_947_200),
         }]);
     }
 

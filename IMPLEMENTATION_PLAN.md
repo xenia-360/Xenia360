@@ -22,7 +22,7 @@ state (native + Windows target) and a `PROGRESS.md` update.
 
 - [x] `theme.slint`: NXE colors (green/silver/dark), typography, wave background
       (+ scrim tokens; all colors flow through the design system)
-- [x] Top-level section switcher (Home / My Games / Favorites / Recently Played /
+- [x] Top-level section switcher (Home / My Games / Favorites / Achievements /
       Settings) with LB/RB + mouse, animated slide transitions
 - [x] Game cover carousel: selected cover centered, fake perspective
       (scale/tilt/depth), animated selection, and a shared live wallpaper
@@ -102,6 +102,10 @@ state (native + Windows target) and a `PROGRESS.md` update.
 - [x] Achievements from the game's own files (before playing), game icon
       and name as the offline fallback, `.zar` and `.xiso` games.
 - [x] Per-game emulator choice (Default / Xenia Canary / Xenia Edge).
+- [x] Achievements dashboard section (between Favorites and
+      Settings, also in the Guide): every game the active build's profile
+      has played, newest first, with gamerscore and progress, and each
+      game's achievements beside it.
 - [ ] Netplay / Mousehook builds: Windows-only releases; needs a Windows
       test pass before adding.
 
@@ -164,8 +168,8 @@ state (native + Windows target) and a `PROGRESS.md` update.
       dead `thiserror` dep removed, tokio features trimmed
 - [x] User-selectable library sort (spec "sorting" item, session 9): settings
       row 4 cycles Title / Last Played / Playtime / Release Date, persisted;
-      `sort_view` pure function + 4 tests; Recently Played keeps its
-      newest-first fallback on the default mode
+      `sort_view` pure function + 4 tests. (The Recently Played section was
+      removed on 2026-12-17; Home's Recently Played row covers it.)
 - [x] Windows cross-target check green on every commit (`verify.sh`:
       `x86_64-pc-windows-gnu`; MSVC target cannot be linked on the Linux dev
       host — final `x86_64-pc-windows-msvc` build happens on Windows)
