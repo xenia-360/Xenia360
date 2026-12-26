@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use super::saves;
+use super::saves::{self, SaveOwner};
 
 /// Limits for reading an archive.
 const MAX_FILES: usize = 50_000;
@@ -284,10 +284,14 @@ pub fn import_profile(content_root: &Path, path: &Path, replaced_backup: Option<
 
 /// Is `c` (components) one of a title's save paths, as `saves::save_paths`
 /// lists them, or inside one?
-fn is_save_path(c: &[String], title: &str) -> bool {
+fn is_save_path(c: &[String], owner: &SaveOwner) -> bool {
     if c.is_empty() || !is_xuid(&c[0]) {
         return false;
     }
+    if let Some(indie) = owner.indie_path(c) {
+        return indie;
+    }
+    let title = owner.title();
     if c.len() == 1 {
         return true;
     }
@@ -308,9 +312,10 @@ fn is_save_path(c: &[String], title: &str) -> bool {
 }
 
 /// Write a title's saves (every profile's) to `dest`. Blocking.
-pub fn export_saves(content_root: &Path, title_id: &str, dest: &Path) -> Result<ArchiveInfo, String> {
-    let title = title_id.to_ascii_uppercase();
-    let paths = saves::save_paths(content_root, &title);
+pub fn export_saves(content_root: &Path, owner: impl Into<SaveOwner>, dest: &Path) -> Result<ArchiveInfo, String> {
+    let owner = owner.into();
+    let title = owner.title();
+    let paths = saves::save_paths(content_root, &owner);
     let files = saves::files_under(content_root, &paths);
     if files.is_empty() {
         return Err("This game has no saves yet".into());
@@ -329,10 +334,10 @@ pub fn export_saves(content_root: &Path, title_id: &str, dest: &Path) -> Result<
 }
 
 /// Check a saves archive for `title_id`. Blocking.
-pub fn inspect_saves(path: &Path, title_id: &str) -> Result<ArchiveInfo, String> {
-    let title = title_id.to_ascii_uppercase();
+pub fn inspect_saves(path: &Path, owner: impl Into<SaveOwner>) -> Result<ArchiveInfo, String> {
+    let owner = owner.into();
     let mut archive = open(path)?;
-    let (entries, bytes) = checked_entries(&mut archive, |c| is_save_path(c, &title))
+    let (entries, bytes) = checked_entries(&mut archive, |c| is_save_path(c, &owner))
         .map_err(|e| if e.starts_with("This archive has a file") { "These are not saves for this game".to_string() } else { e })?;
     let files = entries.iter().filter(|(_, dir)| !dir).count();
     if files == 0 {
@@ -350,13 +355,14 @@ pub fn inspect_saves(path: &Path, title_id: &str) -> Result<ArchiveInfo, String>
 pub fn import_saves(
     content_root: &Path,
     backups: &Path,
-    title_id: &str,
+    owner: impl Into<SaveOwner>,
     path: &Path,
 ) -> Result<(ArchiveInfo, Option<saves::Backup>), String> {
-    let title = title_id.to_ascii_uppercase();
-    let info = inspect_saves(path, &title)?;
+    let owner = owner.into();
+    let title = owner.title();
+    let info = inspect_saves(path, &owner)?;
     let mut archive = open(path)?;
-    let (entries, _) = checked_entries(&mut archive, |c| is_save_path(c, &title))?;
+    let (entries, _) = checked_entries(&mut archive, |c| is_save_path(c, &owner))?;
     fs::create_dir_all(backups).map_err(|e| e.to_string())?;
     let staging = tempfile::tempdir_in(backups).map_err(|e| e.to_string())?;
     // Upper-case the XUID and title folders the way Xenia writes them.
@@ -369,10 +375,10 @@ pub fn import_saves(
             if c.len() > 1 {
                 c[1] = c[1].to_uppercase();
             }
-            if c[1] == DASHBOARD && c.len() > 3 {
+            if c.len() > 3 && c[1] == DASHBOARD {
                 c[3] = c[3].to_uppercase();
             }
-            if c[1] == DASHBOARD && c.len() == 5 {
+            if c.len() == 5 && c[1] == DASHBOARD {
                 c[4] = format!("{title}.gpd");
             }
             (c.iter().collect(), *dir)
@@ -380,7 +386,7 @@ pub fn import_saves(
         .collect();
     extract(&mut archive, &normalized, staging.path())?;
     let snapshot = saves::Backup { path: staging.path().to_path_buf(), created: saves::now(), files: info.files, bytes: info.bytes };
-    let safety = saves::restore(content_root, backups, &title, &snapshot, saves::now())?;
+    let safety = saves::restore(content_root, backups, &owner, &snapshot, saves::now())?;
     Ok((info, safety))
 }
 

@@ -21,6 +21,7 @@ use crate::config::{app_data_dir, AppSettings, InstalledBuild, SortMode};
 use crate::controller::{self, ControllerEvent};
 use crate::emulator;
 use crate::emulator::download::Build;
+use crate::emulator::saves::SaveOwner;
 use crate::library::cache::{Cache, GameRow};
 use crate::library::metadata::{self, GameMetadata, MetadataProvider};
 use crate::library::{self, scanner, xboxunity};
@@ -44,6 +45,7 @@ struct RunningGame {
 
 /// Shared, thread-safe application state.
 mod achievements_page;
+mod indie;
 mod update;
 
 struct UiState {
@@ -109,6 +111,10 @@ struct UiState {
     xenia_downloading: bool,
     /// Settings › Update Xenia360.
     self_update: update::SelfUpdate,
+    /// Setting up what indie games need, while it runs.
+    indie_setup: Option<indie::Progress>,
+    /// Is all of it installed? Refreshed with the library (indie::refresh).
+    indie_ready: bool,
     /// Dashboard › Achievements.
     ach_page: achievements_page::AchPage,
     /// Handle to the Tokio runtime (created in main.rs) that runs all
@@ -223,6 +229,8 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         scan_generation: 0,
         xenia_downloading: false,
         self_update: Default::default(),
+        indie_setup: None,
+        indie_ready: false,
         ach_page: Default::default(),
         xs_game: None,
         value_edit: None,
@@ -253,8 +261,11 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     {
         let tgdb_games: Vec<(String, Option<String>)> = {
             let st = state.lock().unwrap();
+            // Not indie games: TheGamesDB is searched by name, and theirs
+            // are too easily another game's.
             st.rows
                 .iter()
+                .filter(|r| !indie::is_indie(r))
                 .filter_map(|r| r.title_id.clone().map(|t| (t, r.title.clone())))
                 .collect()
         };
@@ -329,10 +340,7 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
 
     // Startup rescan: refreshes the library from the configured directories
     // (backs Title IDs / covers for newly added games) before metadata fetch.
-    let library_dirs_empty = state.lock().unwrap().settings.library_dirs.is_empty();
-    if !library_dirs_empty {
-        scan_dirs_async(&ui, Arc::clone(&state));
-    }
+    scan_dirs_async(&ui, Arc::clone(&state));
 
     // Header clock (NXE shows the time top-right).
     spawn_clock_thread(&ui);
@@ -748,6 +756,7 @@ fn open_exit_prompt(ui: &AppWindow, state: &Shared) {
     ui.set_exit_detail("".into());
     ui.set_exit_yes_label("Yes".into());
     ui.set_exit_no_label("No".into());
+    ui.set_exit_bar(-1.0);
     ui.set_exit_open(true);
 }
 
@@ -758,6 +767,7 @@ fn ask_confirm(ui: &AppWindow, state: &Shared, title: String, detail: String, ac
     ui.set_exit_detail(detail.into());
     ui.set_exit_yes_label("Yes".into());
     ui.set_exit_no_label("No".into());
+    ui.set_exit_bar(-1.0);
     ui.set_exit_open(true);
 }
 
@@ -1149,8 +1159,9 @@ const KB_DONE: i32 = 44;
 // 1 opens the Xenia settings page (2-6 and 15-17 were its rows once).
 // 20 adds or removes the Steam shortcut.
 // 25 updates Xenia360 itself. 26 switches fullscreen / window.
-const SETTINGS_ORDER: [i32; 19] =
-    [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 7, 8, 9, 10, 19, 24, 26, 25];
+// 27 installs indie games, 28 sets up what they need.
+const SETTINGS_ORDER: [i32; 21] =
+    [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 7, 8, 9, 27, 28, 10, 19, 24, 26, 25];
 
 /// Flat keyboard index → (row, column).
 fn kb_locate(index: i32) -> (usize, usize) {
@@ -1374,6 +1385,8 @@ fn activate_settings_row(ui: &AppWindow, state: &Shared) {
         24 => cycle_ui_sounds(ui, state),
         25 => update::activate(ui, state),
         26 => toggle_window_mode(ui, state),
+        27 => indie::pick_games(ui, state),
+        28 => indie::support_activated(ui, state),
         _ => {}
     }
 }
@@ -1962,10 +1975,14 @@ mod details_layout_tests {
 enum Confirm {
     RemoveContent(emulator::content::Installed),
     RemoveSteamShortcut,
-    RestoreSaves { title_id: String, backup: emulator::saves::Backup },
-    ImportSaves { title_id: String, path: PathBuf },
+    RestoreSaves { owner: SaveOwner, backup: emulator::saves::Backup },
+    ImportSaves { owner: SaveOwner, path: PathBuf },
     ReplaceProfile(PathBuf),
     UpdateXenia360(crate::selfupdate::Release),
+    /// Download what indie games need, then start this game (row id).
+    SetUpIndie { then: Option<i64> },
+    /// Not a question: the prompt shows the indie setup's progress.
+    IndieProgress,
 }
 
 /// Xenia's content folder for the active build (saves, title updates, DLC),
@@ -1981,8 +1998,12 @@ fn content_root_for(settings: &AppSettings, build: Build) -> Result<PathBuf, Str
 }
 
 /// The emulator a game starts with: its own choice (game page › Game
-/// settings › Emulator), else Settings › Switch emulator.
+/// settings › Emulator), else Settings › Switch emulator. Indie games always
+/// use Edge: Canary has nothing to run them with.
 fn game_build(settings: &AppSettings, row: &GameRow) -> Build {
+    if indie::is_indie(row) {
+        return Build::Edge;
+    }
     emulator::config::GameOverrides::from_json(row.overrides.as_deref()).emulator().unwrap_or(settings.active_build)
 }
 
@@ -2018,6 +2039,11 @@ enum ContentView {
     /// it downloads.
     Online { update: xboxunity::TitleUpdate, older: bool, progress: Option<u8> },
     Browse,
+    /// An indie game: is what it needs in Xenia Edge there (`busy` while it
+    /// is being installed)?
+    IndieSupport { ready: bool, busy: Option<String> },
+    /// An indie game installed in Xenia Edge's content folder.
+    IndieInstalled(emulator::content::Installed),
 }
 
 /// An XboxUnity lookup for one Title ID.
@@ -2137,6 +2163,22 @@ impl ContentView {
                 false,
                 "Browse".into(),
             ),
+            ContentView::IndieSupport { ready, busy } => (
+                "Indie game support".to_string(),
+                if *ready {
+                    "The Xbox 360 system files and the XNA update are in Xenia Edge".to_string()
+                } else {
+                    "Indie games need the Xbox 360 system files and the XNA update in Xenia Edge".to_string()
+                },
+                *ready,
+                busy.clone().unwrap_or_else(|| if *ready { "Ready" } else { "Install" }.to_string()),
+            ),
+            ContentView::IndieInstalled(_) => (
+                "Installed in Xenia Edge".to_string(),
+                "Removing the game keeps its saves".to_string(),
+                true,
+                "Remove".into(),
+            ),
         };
         PatchEntry { name: name.into(), detail: detail.into(), enabled, state: state.into() }
     }
@@ -2240,16 +2282,16 @@ impl SaveView {
     }
 }
 
-fn save_views(content_root: Option<&Path>, tid: &str) -> Vec<SaveView> {
+fn save_views(content_root: Option<&Path>, owner: &SaveOwner) -> Vec<SaveView> {
     let mut out = Vec::new();
-    if content_root.is_some_and(|root| emulator::saves::has_saves(root, tid)) {
+    if content_root.is_some_and(|root| emulator::saves::has_saves(root, owner)) {
         out.push(SaveView::BackupNow);
         out.push(SaveView::Export);
     }
     if content_root.is_some() {
         out.push(SaveView::Import);
     }
-    out.extend(emulator::saves::list(&backups_root(), tid).into_iter().map(SaveView::Restore));
+    out.extend(emulator::saves::list(&backups_root(), owner.title()).into_iter().map(SaveView::Restore));
     out
 }
 
@@ -2259,13 +2301,36 @@ fn game_extras(content_root: Option<&Path>, st: &UiState, row: &GameRow) -> (Vec
     let Some(tid) = row_title_id(row) else {
         return (Vec::new(), Vec::new());
     };
+    let owner = save_owner(row).unwrap_or_else(|| tid.as_str().into());
+    if indie::is_indie(row) {
+        let busy = indie::busy_text(st);
+        let mut views = vec![ContentView::IndieSupport { ready: st.indie_ready, busy }];
+        let path = PathBuf::from(&row.path);
+        if indie::is_installed_game(&path, &st.settings) {
+            let content_type = emulator::content::MARKETPLACE;
+            views.push(ContentView::IndieInstalled(emulator::content::Installed { path, content_type, info: None }));
+        }
+        return (views, save_views(content_root, &owner));
+    }
     let installed = content_root.map(|root| emulator::content::list_installed(root, &tid)).unwrap_or_default();
     let views = content_views(installed, &st.found_content, &tid, st.tu_lookups.get(&tid), st.tu_download.as_ref());
-    (views, save_views(content_root, &tid))
+    (views, save_views(content_root, &owner))
 }
 
 fn row_title_id(row: &GameRow) -> Option<String> {
     row.title_id.as_deref().map(str::to_ascii_uppercase).filter(|t| t.len() == 8)
+}
+
+/// Whose saves a game's are: its own, or for an indie game the ones Xenia
+/// Edge keeps for it under the XNA launcher.
+fn save_owner(row: &GameRow) -> Option<SaveOwner> {
+    let tid = row_title_id(row)?;
+    Some(if indie::is_indie(row) {
+        let known = library::gameinfo::get(&tid).and_then(|info| info.virtual_id);
+        SaveOwner::indie(&tid, known.as_deref().unwrap_or_default())
+    } else {
+        tid.as_str().into()
+    })
 }
 
 /// The selected game's row, Title ID, and its content/save rows as shown.
@@ -2287,7 +2352,7 @@ fn blocked_while_running(ui: &AppWindow, state: &Shared) -> bool {
 }
 
 fn content_activate(ui: &AppWindow, state: &Shared, index: i32) {
-    let Some((_, views, _)) = selected_extras(ui, state) else { return };
+    let Some((row, views, _)) = selected_extras(ui, state) else { return };
     let Some(view) = usize::try_from(index).ok().and_then(|i| views.get(i)).cloned() else { return };
     if let ContentView::FindUpdates(status) = &view {
         if *status != TuStatus::Searching {
@@ -2300,6 +2365,14 @@ fn content_activate(ui: &AppWindow, state: &Shared, index: i32) {
     }
     match view {
         ContentView::FindUpdates(_) => {}
+        ContentView::IndieSupport { .. } => indie::support_activated(ui, state),
+        ContentView::IndieInstalled(item) => ask_confirm(
+            ui,
+            state,
+            format!("Remove {}?", display_title(&row)),
+            "This deletes the game from Xenia Edge. Its saves are kept.".into(),
+            Confirm::RemoveContent(item),
+        ),
         ContentView::Online { update, progress: None, .. } => tu_download(ui, state, update),
         ContentView::Online { .. } => ui.set_status_message("Downloading…".into()),
         ContentView::Installed { item, .. } => {
@@ -2349,7 +2422,7 @@ fn tu_search(ui: &AppWindow, state: &Shared, again: bool) {
     let (row, rt) = {
         let mut st = state.lock().unwrap();
         let Some(row) = st.view.get(ui.get_selected_index() as usize).map(|&i| st.rows[i].clone()) else { return };
-        let Some(tid) = row_title_id(&row) else { return };
+        let Some(tid) = row_title_id(&row).filter(|_| !indie::is_indie(&row)) else { return };
         let known = st.tu_lookups.get(&tid);
         if matches!(known, Some(TuLookup::Searching)) || (known.is_some() && !again) {
             return;
@@ -2796,9 +2869,9 @@ fn save_activate(ui: &AppWindow, state: &Shared, index: i32) {
     if blocked_while_running(ui, state) {
         return;
     }
-    let title_id = row.title_id.clone().unwrap_or_default().to_ascii_uppercase();
+    let Some(owner) = save_owner(&row) else { return };
     match view {
-        SaveView::BackupNow => backup_saves(ui, state, title_id, true),
+        SaveView::BackupNow => backup_saves(ui, state, owner, true),
         SaveView::Export => export_saves(ui, state, row),
         SaveView::Import => pick_saves_import(ui, state, row),
         SaveView::Restore(backup) => ask_confirm(
@@ -2806,23 +2879,23 @@ fn save_activate(ui: &AppWindow, state: &Shared, index: i32) {
             state,
             format!("Restore saves from {}?", backup.label()),
             "Your current saves are backed up first, so you can switch back.".into(),
-            Confirm::RestoreSaves { title_id, backup },
+            Confirm::RestoreSaves { owner, backup },
         ),
     }
 }
 
 /// Back up a title's saves on a worker thread. `report` shows the result
 /// (automatic backups after a game closes stay quiet unless they fail).
-fn backup_saves(ui: &AppWindow, state: &Shared, title_id: String, report: bool) {
+fn backup_saves(ui: &AppWindow, state: &Shared, owner: SaveOwner, report: bool) {
     let (root, rt) = {
         let st = state.lock().unwrap();
-        (content_root_for(&st.settings, title_build(&st, &title_id)), st.rt.clone())
+        (content_root_for(&st.settings, title_build(&st, owner.title())), st.rt.clone())
     };
     let Ok(root) = root else { return };
     let weak = ui.as_weak();
     let state = Arc::clone(state);
     rt.spawn_blocking(move || {
-        let result = emulator::saves::backup(&root, &backups_root(), &title_id, emulator::saves::now());
+        let result = emulator::saves::backup(&root, &backups_root(), &owner, emulator::saves::now());
         let _ = weak.upgrade_in_event_loop(move |ui| {
             match result {
                 Ok(Some(_)) if report => ui.set_status_message("Saves backed up".into()),
@@ -2968,9 +3041,14 @@ fn steam_icon() -> Option<PathBuf> {
 }
 
 fn run_confirmed(ui: &AppWindow, state: &Shared, action: Confirm) {
-    if let Confirm::RemoveSteamShortcut = action {
-        steam_edit(ui, state, false);
-        return;
+    match action {
+        Confirm::RemoveSteamShortcut => {
+            steam_edit(ui, state, false);
+            return;
+        }
+        // "Hide": the setup goes on in the background.
+        Confirm::IndieProgress => return,
+        _ => {}
     }
     if blocked_while_running(ui, state) {
         return;
@@ -2979,7 +3057,7 @@ fn run_confirmed(ui: &AppWindow, state: &Shared, action: Confirm) {
         let st = state.lock().unwrap();
         // Save actions use their game's emulator; the rest the global one.
         let build = match &action {
-            Confirm::RestoreSaves { title_id, .. } | Confirm::ImportSaves { title_id, .. } => title_build(&st, title_id),
+            Confirm::RestoreSaves { owner, .. } | Confirm::ImportSaves { owner, .. } => title_build(&st, owner.title()),
             _ => st.settings.active_build,
         };
         (content_root_for(&st.settings, build), st.rt.clone())
@@ -2988,10 +3066,12 @@ fn run_confirmed(ui: &AppWindow, state: &Shared, action: Confirm) {
     let state = Arc::clone(state);
     match action {
         // Handled above, before the running-game check.
-        Confirm::RemoveSteamShortcut => {}
+        Confirm::RemoveSteamShortcut | Confirm::IndieProgress => {}
+        Confirm::SetUpIndie { then } => indie::start(ui, &state, then),
         Confirm::UpdateXenia360(rel) => update::install(ui, &state, rel),
         Confirm::RemoveContent(item) => {
-            let name = item.name();
+            let game = indie::is_installed_game(&item.path, &state.lock().unwrap().settings);
+            let name = if game { "Game".to_string() } else { item.name() };
             rt.spawn_blocking(move || {
                 let result = emulator::content::remove(&item);
                 let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -2999,18 +3079,21 @@ fn run_confirmed(ui: &AppWindow, state: &Shared, action: Confirm) {
                         Ok(()) => format!("{name} removed").into(),
                         Err(e) => e.into(),
                     });
+                    if game {
+                        scan_dirs_async(&ui, Arc::clone(&state));
+                    }
                     apply_filter(&ui, &state);
                 });
             });
         }
-        Confirm::RestoreSaves { title_id, backup } => {
+        Confirm::RestoreSaves { owner, backup } => {
             let Ok(root) = root else {
                 ui.set_status_message("Could not locate Xenia's content folder".into());
                 return;
             };
             ui.set_status_message("Restoring saves…".into());
             rt.spawn_blocking(move || {
-                let result = emulator::saves::restore(&root, &backups_root(), &title_id, &backup, emulator::saves::now());
+                let result = emulator::saves::restore(&root, &backups_root(), &owner, &backup, emulator::saves::now());
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_status_message(match result {
                         Ok(_) => format!("Saves restored from {}", backup.label()).into(),
@@ -3020,14 +3103,14 @@ fn run_confirmed(ui: &AppWindow, state: &Shared, action: Confirm) {
                 });
             });
         }
-        Confirm::ImportSaves { title_id, path } => {
+        Confirm::ImportSaves { owner, path } => {
             let Ok(root) = root else {
                 ui.set_status_message("Could not locate Xenia's content folder".into());
                 return;
             };
             ui.set_status_message("Importing saves…".into());
             rt.spawn_blocking(move || {
-                let result = emulator::archive::import_saves(&root, &backups_root(), &title_id, &path);
+                let result = emulator::archive::import_saves(&root, &backups_root(), &owner, &path);
                 let missing = result
                     .as_ref()
                     .is_ok_and(|(info, _)| info.xuids.iter().any(|x| emulator::profile::profile_gamertag(&root, x).is_none()));
@@ -3062,13 +3145,13 @@ fn export_saves(ui: &AppWindow, state: &Shared, row: GameRow) {
         (content_root_for(&st.settings, game_build(&st.settings, &row)), st.rt.clone())
     };
     let Ok(root) = root else { return };
-    let Some(tid) = row_title_id(&row) else { return };
-    let title = row.title.clone().unwrap_or_else(|| tid.clone());
+    let Some(owner) = save_owner(&row) else { return };
+    let title = row.title.clone().unwrap_or_else(|| owner.title().to_string());
     let weak = ui.as_weak();
     rt.spawn_blocking(move || {
         let Some(folder) = rfd::FileDialog::new().set_title("Export saves to").pick_folder() else { return };
         let dest = emulator::archive::free_path(&folder, &emulator::archive::export_name(&title, "saves", today()));
-        let result = emulator::archive::export_saves(&root, &tid, &dest);
+        let result = emulator::archive::export_saves(&root, &owner, &dest);
         let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_status_message(match result {
@@ -3082,8 +3165,8 @@ fn export_saves(ui: &AppWindow, state: &Shared, row: GameRow) {
 /// Game page Saves tab: choose an exported zip, check it, then ask.
 fn pick_saves_import(ui: &AppWindow, state: &Shared, row: GameRow) {
     let rt = state.lock().unwrap().rt.clone();
-    let Some(tid) = row_title_id(&row) else { return };
-    let title = row.title.clone().unwrap_or_else(|| tid.clone());
+    let Some(owner) = save_owner(&row) else { return };
+    let title = row.title.clone().unwrap_or_else(|| owner.title().to_string());
     let weak = ui.as_weak();
     let state = Arc::clone(state);
     rt.spawn_blocking(move || {
@@ -3091,7 +3174,7 @@ fn pick_saves_import(ui: &AppWindow, state: &Shared, row: GameRow) {
         else {
             return;
         };
-        let checked = emulator::archive::inspect_saves(&path, &tid);
+        let checked = emulator::archive::inspect_saves(&path, &owner);
         let _ = weak.upgrade_in_event_loop(move |ui| match checked {
             Ok(info) => {
                 let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -3103,7 +3186,7 @@ fn pick_saves_import(ui: &AppWindow, state: &Shared, row: GameRow) {
                         "{} files from {file} replace this game's saves. The current ones are backed up first, so you can restore them.",
                         info.files
                     ),
-                    Confirm::ImportSaves { title_id: tid, path },
+                    Confirm::ImportSaves { owner, path },
                 );
             }
             Err(e) => ui.set_status_message(format!("Could not import saves: {e}").into()),
@@ -3678,6 +3761,11 @@ fn cycle_override(ui: &AppWindow, state: &Shared, row: i32) {
     if row == 0 {
         // The Emulator row: Default → Xenia Canary → Xenia Edge → Default.
         let st = state.lock().unwrap();
+        if indie::is_indie(&st.rows[st.view[idx]]) {
+            drop(st);
+            ui.set_status_message("Indie games run only in Xenia Edge. Xenia Canary doesn't support them".into());
+            return;
+        }
         let mut ovr = emulator::config::GameOverrides::from_json(st.rows[st.view[idx]].overrides.as_deref());
         ovr.cycle_emulator();
         if let Err(e) = st.cache.set_overrides(row_id, &ovr.to_json()) {
@@ -3729,7 +3817,7 @@ fn cycle_override(ui: &AppWindow, state: &Shared, row: i32) {
 }
 
 /// Build the Home shelf list (playlist rows): Recently Added, Recently
-/// Played, Favorites, the top three genres by library count, then everything
+/// Played, Favorites, Indie Games, the top three genres by library count, then everything
 /// in the current sort order. Empty shelves are skipped.
 fn home_shelves(rows: &[GameRow], view: &[usize]) -> Vec<HomeShelf> {
     let mut shelves: Vec<HomeShelf> = Vec::new();
@@ -3786,6 +3874,10 @@ fn home_shelves(rows: &[GameRow], view: &[usize]) -> Vec<HomeShelf> {
     // Favorites.
     let fav: Vec<usize> = view.iter().copied().filter(|&i| rows[i].favorite).collect();
     push_shelf("Favorites", fav);
+
+    // Indie games.
+    let indie: Vec<usize> = view.iter().copied().filter(|&i| indie::is_indie(&rows[i])).collect();
+    push_shelf("Indie Games", indie);
 
     // Genres — top three by library count (name as tiebreak).
     let mut counts: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
@@ -4038,6 +4130,7 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
         )
     };
     refresh_xs(ui, state);
+    indie::refresh(ui, state);
     ui.set_library_paths_text(
         library_dirs
             .iter()
@@ -4060,7 +4153,7 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
             }
             let title = row.title.as_deref().unwrap_or("").to_lowercase();
             let tid = row.title_id.as_deref().unwrap_or("").to_lowercase();
-            title.contains(&query) || tid.contains(&query)
+            title.contains(&query) || tid.contains(&query) || (indie::is_indie(row) && "indie games".starts_with(&query))
         })
         .map(|(i, _)| i)
         .collect();
@@ -4152,7 +4245,9 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
                 };
                 let (content, saves) = game_extras(roots[slot].as_deref(), &st, &rows[i]);
                 GameRows {
-                    patch_note: if own_patches[slot] {
+                    patch_note: if indie::is_indie(&rows[i]) {
+                        "Xenia's patches are for disc and Arcade games. Indie games have none.".to_string()
+                    } else if own_patches[slot] {
                         patch_note(list.len(), hidden, !hashes.is_empty())
                     } else {
                         format!("This game uses {}, which keeps its patches in its own folder. Switch Settings to {} to manage them.", build.label(), build.label())
@@ -4309,6 +4404,16 @@ fn emulator_row(ovr: &emulator::config::GameOverrides, active: Build, installed:
     }
 }
 
+/// The Emulator row of an indie game, which has no choice.
+fn indie_emulator_row() -> PatchEntry {
+    PatchEntry {
+        name: "Emulator".into(),
+        detail: "Indie games run only in Xenia Edge. Xenia Canary doesn't support them.".into(),
+        enabled: true,
+        state: Build::Edge.label().into(),
+    }
+}
+
 /// The game tab's Advanced settings row: Off, or On (with how many of the
 /// game's settings are set); A turns it on and opens every Xenia setting.
 fn all_settings_row(ovr: &emulator::config::GameOverrides, advanced: bool) -> PatchEntry {
@@ -4346,9 +4451,10 @@ fn game_entry_from_row(
     // Game page "Game settings" tab: the Emulator row, the row that opens
     // every Xenia setting, then the curated settings, grouped by category,
     // in the order cycle_override uses (emulator::config::curated_order).
-    let game = ovr.emulator().unwrap_or(build);
+    let is_indie = indie::is_indie(row);
+    let game = if is_indie { Build::Edge } else { ovr.emulator().unwrap_or(build) };
     let settings_rows_head = [
-        emulator_row(&ovr, build, installed[(game == Build::Edge) as usize]),
+        if is_indie { indie_emulator_row() } else { emulator_row(&ovr, build, installed[(game == Build::Edge) as usize]) },
         all_settings_row(&ovr, advanced),
     ];
     let mut settings_rows = settings_rows_head.to_vec();
@@ -4400,6 +4506,7 @@ fn game_entry_from_row(
         released_text: row.release_date.as_deref().map(released_text).unwrap_or_default().into(),
         patch_summary: patch_summary.into(),
         path_short: path_short(&row.path).into(),
+        indie: is_indie,
     }
 }
 
@@ -4465,6 +4572,9 @@ fn detail_parts(row: &GameRow) -> Vec<String> {
     if let Some(genre) = row.genre.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
         parts.push(genre.to_string());
     }
+    if indie::is_indie(row) {
+        parts.push("Indie game".to_string());
+    }
     parts
 }
 
@@ -4522,6 +4632,9 @@ fn meta_line(row: &GameRow) -> String {
     if let Some(genre) = row.genre.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
         parts.push(genre.to_string());
     }
+    if indie::is_indie(row) {
+        parts.push("Indie game".to_string());
+    }
     if row.playtime_seconds >= 60 {
         parts.push(format!("{} played", format_playtime(row.playtime_seconds)));
     }
@@ -4570,13 +4683,15 @@ fn format_playtime(seconds: i64) -> String {
 
 /// Reconcile the library on a worker and report unavailable folders in the UI.
 fn scan_dirs_async(ui: &AppWindow, state: Shared) {
-    let (dirs, generation, rt) = {
+    let (dirs, edge, generation, rt) = {
         let mut st = state.lock().unwrap();
-        if st.settings.library_dirs.is_empty() {
+        // Indie games installed in Xenia Edge count as a library folder.
+        let edge = content_root_for(&st.settings, Build::Edge).ok().filter(|root| root.is_dir());
+        if st.settings.library_dirs.is_empty() && edge.is_none() {
             return;
         }
         st.scan_generation += 1;
-        (st.settings.library_dirs.clone(), st.scan_generation, st.rt.clone())
+        (st.settings.library_dirs.clone(), edge, st.scan_generation, st.rt.clone())
     };
     let weak: Weak<AppWindow> = ui.as_weak();
     rt.spawn_blocking(move || {
@@ -4591,6 +4706,14 @@ fn scan_dirs_async(ui: &AppWindow, state: Shared) {
                 complete_roots.push(dir.clone());
             }
         }
+        let unavailable = dirs.len() - complete_roots.len();
+        if let Some(root) = edge {
+            // A game that is in a library folder too is listed once.
+            let known: HashSet<Option<String>> =
+                all.iter().filter(|g| g.format == scanner::GameFormat::Indie).map(|g| g.title_id.clone()).collect();
+            all.extend(library::indie::scan_installed(&root).into_iter().filter(|g| !known.contains(&g.title_id)));
+            complete_roots.push(library::indie::installed_dir(&root));
+        }
         let result = {
             let mut st = state.lock().unwrap();
             if st.scan_generation != generation {
@@ -4599,7 +4722,6 @@ fn scan_dirs_async(ui: &AppWindow, state: Shared) {
             st.found_content = found_content;
             st.cache.reconcile_scan(&all, &complete_roots)
         };
-        let unavailable = dirs.len() - complete_roots.len();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if state.lock().unwrap().scan_generation != generation {
                 return;
@@ -4640,7 +4762,7 @@ const METADATA_MAX_AGE_SECS: i64 = 30 * 24 * 3600;
 /// also makes the whole pipeline offline-safe: with no network nothing is
 /// written and the dashboard keeps serving from cache.
 fn fetch_metadata_async(ui: &AppWindow, state: &Shared) {
-    let (pending, titles, providers, artwork_dir) = {
+    let (pending, titles, indies, providers, artwork_dir) = {
         let mut st = state.lock().unwrap();
         if st.metadata_fetching {
             return; // a run is already in flight
@@ -4656,7 +4778,8 @@ fn fetch_metadata_async(ui: &AppWindow, state: &Shared) {
             .iter()
             .map(|row| (row.id, row.title.clone().unwrap_or_else(|| row.path.clone())))
             .collect();
-        (pending, titles, Arc::clone(&st.providers), app_data_dir().join("artwork"))
+        let indies: HashSet<i64> = st.rows.iter().filter(|row| indie::is_indie(row)).map(|row| row.id).collect();
+        (pending, titles, indies, Arc::clone(&st.providers), app_data_dir().join("artwork"))
     };
 
     let weak: Weak<AppWindow> = ui.as_weak();
@@ -4689,6 +4812,12 @@ fn fetch_metadata_async(ui: &AppWindow, state: &Shared) {
             let mut m = GameMetadata::default();
             let mut known = false;
             for p in providers.iter() {
+                // Indie games are looked up by Title ID only: a search by
+                // name too easily finds another game, and the Canary list
+                // says nothing about games it can't run.
+                if indies.contains(row_id) && p.name() != "x360db" {
+                    continue;
+                }
                 let title = titles.get(row_id).map_or("", String::as_str);
                 if let Some(pm) = p.fetch(&client, title_id, title) {
                     known = true;
@@ -4786,7 +4915,11 @@ fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
 
     // The game's own emulator choice, else the global one.
     let chosen = emulator::config::GameOverrides::from_json(row.overrides.as_deref()).emulator();
-    let build = chosen.unwrap_or(settings.active_build);
+    let build = game_build(&settings, &row);
+    if indie::is_indie(&row) && !indie::ready(&settings) {
+        indie::offer(ui, state, Some(row.id));
+        return;
+    }
     let xenia = settings.build_path(build).map(Path::to_path_buf);
     let xenia = match xenia {
         Some(p) if emulator::detect::is_launchable(&p) => p,
@@ -5020,11 +5153,11 @@ fn on_game_exit(
     outcome: Result<std::process::ExitStatus, String>,
     module_hashes: Vec<u64>,
 ) {
-    let (title, elapsed, title_id) = {
+    let (title, elapsed, owner) = {
         let mut st = state.lock().unwrap();
         match st.running.take() {
             Some(r) => {
-                let title_id = st.rows.iter().find(|row| row.id == r.row_id).and_then(|row| row.title_id.clone());
+                let owner = st.rows.iter().find(|row| row.id == r.row_id).and_then(save_owner);
                 let elapsed = i64::try_from(r.started_at.elapsed().as_secs()).unwrap_or(i64::MAX);
                 if let Err(e) = st.cache.add_playtime(r.row_id, elapsed) {
                     eprintln!("xenia360: playtime update failed: {e}");
@@ -5036,15 +5169,15 @@ fn on_game_exit(
                 {
                     eprintln!("xenia360: could not record the game's module hashes: {e}");
                 }
-                (r.title, elapsed, title_id)
+                (r.title, elapsed, owner)
             }
             None => return,
         }
     };
     // Back up the game's saves now that Xenia has written them (skipped when
     // nothing changed since the last backup).
-    if let Some(title_id) = title_id.filter(|t| t.len() == 8) {
-        backup_saves(ui, state, title_id.to_ascii_uppercase(), false);
+    if let Some(owner) = owner {
+        backup_saves(ui, state, owner, false);
     }
     refresh_gamerscore(ui, state);
     // Restore the dashboard (the previously selected game stays selected).
@@ -5871,6 +6004,22 @@ mod tests {
         // Y favorites in place on the game page.
         assert_eq!(nav_sound(E::Y, &details, &details), Some(Sfx::Select));
         assert_eq!(nav_sound(E::Y, &home, &home), None);
+    }
+
+    #[test]
+    fn indie_games_never_run_in_canary() {
+        let mut row = srow(1, None, 0, None);
+        let settings = AppSettings { active_build: Build::Canary, ..Default::default() };
+        assert_eq!(game_build(&settings, &row), Build::Canary);
+        row.format = "indie".into();
+        assert_eq!(game_build(&settings, &row), Build::Edge);
+        // Not even with Canary saved as the game's own choice.
+        row.overrides = Some(r#"{"emulator":"canary"}"#.into());
+        assert_eq!(game_build(&settings, &row), Build::Edge);
+        assert_eq!(indie_emulator_row().state.as_str(), "Xenia Edge");
+        // Its saves are found through the launcher, never as its own title.
+        row.title_id = Some("5855FFF2".into());
+        assert_eq!(save_owner(&row), Some(SaveOwner::indie("5855FFF2", "")));
     }
 
     #[test]

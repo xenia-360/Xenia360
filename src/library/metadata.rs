@@ -126,6 +126,13 @@ struct X360DbInfo {
     release_date: Option<String>,
     #[serde(default)]
     description: Option<X360DbDescription>,
+    #[serde(default)]
+    artwork: X360DbArtwork,
+}
+
+#[derive(Deserialize, Default)]
+struct X360DbArtwork {
+    boxart: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -179,6 +186,9 @@ impl MetadataProvider for X360DbProvider {
             .and_then(|d| d.short.or(d.full))
             .map(|d| d.trim().to_string())
             .filter(|d| !d.is_empty());
+        // Indie games had their own art folder on the marketplace, with a cover
+        // and no background; x360db keeps a copy of the cover.
+        let indie = info.artwork.boxart.is_some_and(|url| url.contains("/content/xna/"));
         let genre = (!info.genre.is_empty()).then(|| info.genre.join(", "));
 
         Some(GameMetadata {
@@ -189,8 +199,12 @@ impl MetadataProvider for X360DbProvider {
             description,
             release_date: info.release_date,
             compatibility: None,
-            cover_url: Some(marketplace_url(title_id, "boxartlg.jpg")),
-            background_url: Some(marketplace_url(title_id, "background.jpg")),
+            cover_url: Some(if indie {
+                format!("{X360DB_BASE}/titles/{}/artwork/boxart.jpg", title_id.to_uppercase())
+            } else {
+                marketplace_url(title_id, "boxartlg.jpg")
+            }),
+            background_url: (!indie).then(|| marketplace_url(title_id, "background.jpg")),
         })
     }
 }

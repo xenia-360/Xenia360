@@ -217,6 +217,18 @@ state (native + Windows target) and a `PROGRESS.md` update.
     the prompt shows. The first release with the updater is 0.1.4, so 0.1.3
     and older users update by hand once.
 
+## Xbox LIVE Indie Games (after 0.1.5)
+
+- [x] Find indie packages (content type 2 of title 584E07D2) in library
+      folders and in Xenia Edge's own content folder.
+- [x] Always run them in Xenia Edge, whatever the global or per-game choice.
+- [x] One prompt to set up what is missing: Xenia Edge, Microsoft's system
+      files, the XNA update.
+- [x] Install packages from Settings, remove them from the game page.
+- [x] Saves: back up, restore, export and import under the launcher's title.
+- [ ] Play a real indie game (only made-up packages were available so far).
+- [ ] Try the file picker and the setup on Windows.
+
 ## Risk register
 
 | Risk | Mitigation |

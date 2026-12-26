@@ -41,16 +41,19 @@ cpal = "0.18"
 lzxd = "0.2"
 aes = "0.8"
 ruzstd = "0.9.1"
+# Indie games: GameInfo.xml inside each package, and the zlib-packed tables
+# of the system update's font patches. Both were already in the tree (usvg,
+# zip).
+roxmltree = "0.21"
+flate2 = "1.1"
 
 [build-dependencies]
 slint-build = "1.19"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Reading the Linux release archive (.tar.gz) when Xenia360 updates itself.
-# Both were already built for this project (flate2 via zip/usvg, tar by a
-# build dependency); only tar's default features are new code.
+# (flate2 is a main dependency; tar was already built as a build dependency.)
 tar = "0.4.46"
-flate2 = "1.1"
 evdev = "0.13.2"
 x11rb = "0.13.2"
 zbus = "5.19"

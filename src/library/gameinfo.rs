@@ -4,7 +4,8 @@
 //!
 //! Cache folder `<data>/gameinfo/`: `<TID>.spa` (the SPA as found),
 //! `<TID>.png` (the title icon), `<TID>.title` (a package header's name when
-//! there is no SPA) and `<TID>.none` (nothing could be read; not retried
+//! there is no SPA), `<TID>.virtual` (an indie game's virtual title ID, which
+//! names its saves) and `<TID>.none` (nothing could be read; not retried
 //! until the library is rescanned by hand).
 //!
 //! Used offline as the fallback for the online metadata: the game's real
@@ -22,6 +23,8 @@ use crate::library::{gamefile, xex};
 pub struct GameInfo {
     pub title: Option<String>,
     pub icon: Option<PathBuf>,
+    /// An indie game's virtual title ID, which starts its save names.
+    pub virtual_id: Option<String>,
 }
 
 fn dir() -> PathBuf {
@@ -76,6 +79,13 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// An indie game's picture as PNG, whatever format it came in.
+fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::load_from_memory(bytes).ok()?.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
 /// Read (once) and remember the name and icon of every game listed as
 /// (Title ID, game file). Slow the first time (each executable is
 /// decrypted and decompressed, ~0.2 s a disc); later runs only read the
@@ -92,8 +102,17 @@ pub fn refresh(games: &[(String, PathBuf)], retry: bool) -> bool {
         let none = dir.join(format!("{tid}.none"));
         let title_file = dir.join(format!("{tid}.title"));
         let icon = dir.join(format!("{tid}.png"));
+        let virtual_file = dir.join(format!("{tid}.virtual"));
         if !spa.exists() && (retry || !none.exists()) {
-            if extract(tid, path).is_ok() {
+            if let Some(game) = super::indie::read(path) {
+                // No SPA: its GameInfo.xml names it.
+                let _ = write(&title_file, game.name.as_bytes());
+                let _ = write(&virtual_file, game.virtual_id.as_bytes());
+                if let Some(png) = game.icon.as_deref().and_then(to_png) {
+                    let _ = write(&icon, &png);
+                }
+                let _ = write(&none, b"");
+            } else if extract(tid, path).is_ok() {
                 let _ = fs::remove_file(&none);
             } else if let Some((name, png)) = gamefile::package_title(path) {
                 // A package whose executable could not be read: its header
@@ -113,7 +132,8 @@ pub fn refresh(games: &[(String, PathBuf)], retry: bool) -> bool {
             .ok()
             .and_then(|bytes| achievements::spa_title(&bytes))
             .or_else(|| fs::read_to_string(&title_file).ok().filter(|t| !t.trim().is_empty()));
-        let info = GameInfo { title, icon: icon.exists().then_some(icon) };
+        let virtual_id = fs::read_to_string(&virtual_file).ok().filter(|id| !id.is_empty());
+        let info = GameInfo { title, icon: icon.exists().then_some(icon), virtual_id };
         found.insert(tid.clone(), info);
     }
     let Ok(mut known) = known().write() else { return false };

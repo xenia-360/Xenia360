@@ -7401,6 +7401,7 @@ dependencies = [
  "rc4",
  "reqwest",
  "rfd",
+ "roxmltree",
  "rusqlite",
  "ruzstd",
  "serde",

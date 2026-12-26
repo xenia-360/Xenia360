@@ -7,6 +7,11 @@
 //! profile's progress for the title (achievements, gamer score) is the GPD
 //! `content_root/<xuid>/FFFE07D1/00010000/<xuid>/<title_id>.gpd`.
 //!
+//! An indie game has no saves of its own: Xenia Edge keeps them as the XNA
+//! title launcher's (584E07D2) content of type 000E0000, under names that
+//! start with the game's virtual title ID (`game_info_panel_wx.cc`). See
+//! [`SaveOwner`].
+//!
 //! A backup copies those paths, relative to the content root, into
 //! `<backups>/<title_id>/<YYYYMMDD-HHMMSS>/`. A fingerprint of the copied
 //! bytes skips backups identical to the newest one. Restoring first backs up
@@ -18,15 +23,74 @@ use std::path::{Path, PathBuf};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use sha2::{Digest, Sha256};
 
+use crate::library::indie::LAUNCHER_TITLE;
+
 /// `XContentType::kSavedGame`.
 const SAVED_GAME: &str = "00000001";
 /// The dashboard title and `XContentType::kProfile`, where GPDs live.
 const DASHBOARD: &str = "FFFE07D1";
 const PROFILE: &str = "00010000";
+/// `XContentType::kXNA`: indie game saves.
+const XNA_SAVE: &str = "000E0000";
 const STAMP: &str = "%Y%m%d-%H%M%S";
 const FINGERPRINT: &str = ".fingerprint";
 /// Backups kept per title; the oldest are removed first.
 pub const KEEP: usize = 10;
+
+/// Whose saves: a title's, or an indie game's inside the XNA launcher's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveOwner {
+    /// The game's own Title ID, uppercase; also names its backup folder.
+    title: String,
+    /// An indie game's virtual title ID, which starts its save names.
+    indie: Option<String>,
+}
+
+impl SaveOwner {
+    /// An empty `virtual_id` (unknown) owns no saves.
+    pub fn indie(title_id: &str, virtual_id: &str) -> Self {
+        SaveOwner { title: title_id.to_ascii_uppercase(), indie: Some(virtual_id.to_string()) }
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Is `name` one of this indie game's saves (or a save's header)?
+    fn owns(&self, name: &str) -> bool {
+        self.indie.as_deref().is_some_and(|id| {
+            !id.is_empty() && name.get(..id.len()).is_some_and(|start| start.eq_ignore_ascii_case(id))
+        })
+    }
+
+    /// For an indie game: is `c` (path components from the content root) one
+    /// of its save paths, inside one, or a parent of one? None for a title.
+    pub(crate) fn indie_path(&self, c: &[String]) -> Option<bool> {
+        self.indie.as_ref()?;
+        let is = |i: usize, s: &str| c.get(i).is_some_and(|v| v.eq_ignore_ascii_case(s));
+        let folder = if is(2, "Headers") { 3 } else { 2 };
+        Some(match c.len() {
+            0 | 1 => true,
+            _ if !is(1, LAUNCHER_TITLE) => false,
+            2 => true,
+            3 if folder == 3 => true,
+            _ if !is(folder, XNA_SAVE) => false,
+            n => n == folder + 1 || self.owns(&c[folder + 1]),
+        })
+    }
+}
+
+impl From<&str> for SaveOwner {
+    fn from(title_id: &str) -> Self {
+        SaveOwner { title: title_id.to_ascii_uppercase(), indie: None }
+    }
+}
+
+impl From<&SaveOwner> for SaveOwner {
+    fn from(owner: &SaveOwner) -> Self {
+        owner.clone()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Backup {
@@ -49,8 +113,9 @@ fn is_profile(path: &Path) -> bool {
 }
 
 /// The save paths that exist for a title, relative to the content root.
-pub(crate) fn save_paths(content_root: &Path, title_id: &str) -> Vec<PathBuf> {
-    let title = title_id.to_ascii_uppercase();
+pub(crate) fn save_paths(content_root: &Path, owner: impl Into<SaveOwner>) -> Vec<PathBuf> {
+    let owner = owner.into();
+    let title = &owner.title;
     let Ok(entries) = fs::read_dir(content_root) else { return Vec::new() };
     let mut out = Vec::new();
     let mut profiles: Vec<String> = entries
@@ -61,9 +126,20 @@ pub(crate) fn save_paths(content_root: &Path, title_id: &str) -> Vec<PathBuf> {
         .collect();
     profiles.sort();
     for xuid in profiles {
+        if owner.indie.is_some() {
+            let launcher = Path::new(&xuid).join(LAUNCHER_TITLE);
+            for folder in [launcher.join(XNA_SAVE), launcher.join("Headers").join(XNA_SAVE)] {
+                let Ok(entries) = fs::read_dir(content_root.join(&folder)) else { continue };
+                let mut names: Vec<_> = entries.flatten().map(|e| e.file_name()).collect();
+                names.retain(|name| owner.owns(&name.to_string_lossy()));
+                names.sort();
+                out.extend(names.into_iter().map(|name| folder.join(name)));
+            }
+            continue;
+        }
         for rel in [
-            Path::new(&xuid).join(&title).join(SAVED_GAME),
-            Path::new(&xuid).join(&title).join("Headers").join(SAVED_GAME),
+            Path::new(&xuid).join(title).join(SAVED_GAME),
+            Path::new(&xuid).join(title).join("Headers").join(SAVED_GAME),
             Path::new(&xuid).join(DASHBOARD).join(PROFILE).join(&xuid).join(format!("{title}.gpd")),
         ] {
             if content_root.join(&rel).exists() {
@@ -74,8 +150,8 @@ pub(crate) fn save_paths(content_root: &Path, title_id: &str) -> Vec<PathBuf> {
     out
 }
 
-pub fn has_saves(content_root: &Path, title_id: &str) -> bool {
-    save_paths(content_root, title_id).iter().any(|rel| !rel.ends_with("Headers/00000001"))
+pub fn has_saves(content_root: &Path, owner: impl Into<SaveOwner>) -> bool {
+    save_paths(content_root, owner).iter().any(|rel| !rel.iter().any(|part| part == "Headers"))
 }
 
 /// Every file under `paths`, sorted, as (relative path, absolute path).
@@ -115,11 +191,12 @@ fn fingerprint(files: &[(PathBuf, PathBuf)]) -> Result<String, String> {
 pub fn backup(
     content_root: &Path,
     backups: &Path,
-    title_id: &str,
+    owner: impl Into<SaveOwner>,
     now: NaiveDateTime,
 ) -> Result<Option<Backup>, String> {
-    let title = title_id.to_ascii_uppercase();
-    let paths = save_paths(content_root, &title);
+    let owner = owner.into();
+    let title = owner.title.clone();
+    let paths = save_paths(content_root, &owner);
     let files = files_under(content_root, &paths);
     if files.is_empty() {
         return Ok(None);
@@ -204,15 +281,28 @@ pub fn list(backups: &Path, title_id: &str) -> Vec<Backup> {
 pub fn restore(
     content_root: &Path,
     backups: &Path,
-    title_id: &str,
+    owner: impl Into<SaveOwner>,
     chosen: &Backup,
     now: NaiveDateTime,
 ) -> Result<Option<Backup>, String> {
-    let title = title_id.to_ascii_uppercase();
-    let safety = backup(content_root, backups, &title, now)?;
-    let restore_paths = save_paths(&chosen.path, &title);
+    let owner = owner.into();
+    let safety = backup(content_root, backups, &owner, now)?;
+    let restore_paths = save_paths(&chosen.path, &owner);
     if restore_paths.is_empty() {
         return Err("This backup contains no saves".into());
+    }
+    if owner.indie.is_some() {
+        // Each save is a path of its own here, so saves made after the
+        // backup go too (for the profiles the backup covers), as they do
+        // when a title's whole save folder is replaced.
+        let profile = |rel: &Path| rel.iter().next().map(|x| x.to_os_string());
+        for rel in save_paths(content_root, &owner) {
+            if restore_paths.iter().any(|r| profile(r) == profile(&rel)) && !restore_paths.contains(&rel) {
+                let target = content_root.join(&rel);
+                let removed = if target.is_dir() { fs::remove_dir_all(&target) } else { fs::remove_file(&target) };
+                removed.map_err(|e| format!("Could not replace {}: {e}", target.display()))?;
+            }
+        }
     }
     for rel in &restore_paths {
         let target = content_root.join(rel);
@@ -325,5 +415,47 @@ mod tests {
         assert_eq!(list(&backups, "4D53082D").len(), 2);
         assert!(old.label().starts_with("Dec 11, 2026 at 10:00"));
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn indie_saves_are_the_launchers_under_the_games_own_names() {
+        let root = tempfile::tempdir().unwrap();
+        let content = root.path().join("content");
+        let backups = root.path().join("backups");
+        let launcher = content.join("E030000012345678/584E07D2");
+        let write = |rel: &str, data: &str| {
+            let path = launcher.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        };
+        write("000E0000/ABCD1234Save/save.dat", "level 1");
+        write("Headers/000E0000/ABCD1234Save.header", "hdr");
+        write("000E0000/FFFF0000Save/save.dat", "another game");
+        write("00000002/GAME", "a package, not a save");
+        let owner = SaveOwner::indie("58550801", "abcd1234");
+        assert!(has_saves(&content, &owner));
+        assert!(!has_saves(&content, "58550801"));
+        assert!(save_paths(&content, SaveOwner::indie("58550801", "")).is_empty(), "an unknown game owns nothing");
+
+        let old = backup(&content, &backups, &owner, at("100000")).unwrap().unwrap();
+        assert_eq!(old.files, 2);
+        assert!(old.path.starts_with(backups.join("58550801")));
+        write("000E0000/ABCD1234Save/save.dat", "level 9");
+        write("000E0000/ABCD1234Later/save.dat", "made later");
+        restore(&content, &backups, &owner, &old, at("110000")).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(launcher.join("000E0000/ABCD1234Save/save.dat")).unwrap(), "level 1");
+        assert!(!launcher.join("000E0000/ABCD1234Later").exists());
+        assert_eq!(fs::read_to_string(launcher.join("000E0000/FFFF0000Save/save.dat")).unwrap(), "another game");
+        assert!(launcher.join("00000002/GAME").exists());
+
+        let path = |p: &str| p.split('/').map(str::to_string).collect::<Vec<_>>();
+        for ok in ["E030000012345678/584E07D2", "E030000012345678/584E07D2/Headers/000E0000",
+            "E030000012345678/584E07D2/000E0000/ABCD1234Save/save.dat", "E030000012345678/584E07D2/Headers/000E0000/ABCD1234Save.header"] {
+            assert_eq!(owner.indie_path(&path(ok)), Some(true), "{ok}");
+        }
+        for bad in ["E030000012345678/4D53082D", "E030000012345678/584E07D2/00000002/GAME",
+            "E030000012345678/584E07D2/000E0000/FFFF0000Save", "E030000012345678/584E07D2/Headers/000E0000/FFFF.header"] {
+            assert_eq!(owner.indie_path(&path(bad)), Some(false), "{bad}");
+        }
     }
 }

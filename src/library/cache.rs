@@ -139,6 +139,14 @@ impl Cache {
                 )
                 .optional()?
                 .unwrap_or(0);
+            // An indie game's package describes it; online details win.
+            if let Some(indie) = &g.indie {
+                self.conn.execute(
+                    "UPDATE games SET description = COALESCE(description, ?2), publisher = COALESCE(publisher, ?3)
+                     WHERE id = ?1",
+                    (id, indie.description.as_deref(), indie.publisher.as_deref()),
+                )?;
+            }
             ids.push(id);
         }
         Ok(ids)
@@ -364,6 +372,7 @@ mod tests {
             format: GameFormat::Extracted,
             title_id: title_id.map(|s| s.to_string()),
             name_hint: hint.to_string(),
+            indie: None,
         }
     }
 

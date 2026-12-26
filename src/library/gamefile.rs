@@ -102,12 +102,34 @@ pub fn package_title(path: &Path) -> Option<(Option<String>, Option<Vec<u8>>)> {
 /// `disc001/default.xexp`), by name.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn package_file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let (mut f, mut stfs) = open_stfs(path)?;
+    stfs.find(&mut f, name.as_bytes(), false)
+}
+
+/// A file in the root of an STFS package, by name.
+pub fn package_root_file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let (mut f, mut stfs) = open_stfs(path)?;
+    stfs.find(&mut f, name.as_bytes(), true)
+}
+
+/// Every file in the root of an STFS package: (name, contents).
+pub fn package_root_files(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let (mut f, mut stfs) = open_stfs(path)?;
+    let mut out = Vec::new();
+    for (name, block, length) in stfs.root_files(&mut f)? {
+        out.push((name, stfs.read_chain(&mut f, block, length)?));
+    }
+    Ok(out)
+}
+
+fn open_stfs(path: &Path) -> Result<(fs::File, Stfs), String> {
     let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
     let header = read_at(&mut f, 0, 0x3B0)?;
     if !matches!(&header[..4], b"CON " | b"LIVE" | b"PIRS") || be32(&header, VOLUME_TYPE) != 0 {
         return Err("not an STFS package".into());
     }
-    Stfs::open(&header)?.find(&mut f, name.as_bytes(), false)
+    let stfs = Stfs::open(&header)?;
+    Ok((f, stfs))
 }
 
 fn package_default_xex(path: &Path, f: &mut fs::File) -> Result<Vec<u8>, String> {
@@ -247,6 +269,33 @@ impl Stfs {
             }
         }
         Err(format!("no {} in the package", String::from_utf8_lossy(wanted)))
+    }
+
+    /// The files in the root folder: (name, first block, length).
+    fn root_files(&mut self, f: &mut fs::File) -> Result<Vec<(String, u32, usize)>, String> {
+        let mut out = Vec::new();
+        let mut block = self.table_block;
+        for _ in 0..self.table_count.max(1) {
+            let table = self.read_block(f, block)?;
+            for entry in table.chunks_exact(0x40) {
+                if entry[0] == 0 {
+                    break;
+                }
+                let name_len = usize::from(entry[0x28] & 0x3F).min(40);
+                if entry[0x28] & 0x80 == 0 && be16(entry, 0x32) == 0xFFFF {
+                    let length = be32(entry, 0x34) as usize;
+                    if length > MAX_XEX {
+                        return Err("a file in the package is too large".into());
+                    }
+                    out.push((String::from_utf8_lossy(&entry[..name_len]).into_owned(), le24(entry, 0x2F), length));
+                }
+            }
+            block = self.block_info(f, block)? & 0xFF_FFFF;
+            if block == STFS_END {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     fn read_chain(&mut self, f: &mut fs::File, mut block: u32, length: usize) -> Result<Vec<u8>, String> {

@@ -41,7 +41,7 @@ emulator is downloaded from its official release page when you ask for it.
 
 **Your library**
 - Finds games in the folders you choose: ISO, XISO, XEX folders, Games on Demand / XBLA packages
-  (STFS / SVOD) and ZArchive (`.zar`).
+  (STFS / SVOD), ZArchive (`.zar`) and Xbox LIVE Indie Games.
 - Identifies games by their Title ID and fetches covers, backgrounds, descriptions, release dates,
   developers, publishers, genres and compatibility ratings.
 - Reads achievements and the game icon straight from the game files, even before you play.
@@ -50,6 +50,9 @@ emulator is downloaded from its official release page when you ask for it.
 **Xenia integration**
 - Installs and updates Xenia Canary and Xenia Edge for you, or uses a copy you already have.
 - Pick the emulator per game: Default, Canary or Edge.
+- Xbox LIVE Indie Games (XNA) run in Xenia Edge. Xenia360 offers to download what they need the
+  first time you play one, and can install indie game packages for you (Settings › Library). Some
+  games may still not work.
 - Global and per-game emulator settings, including resolution scale, without touching your own
   Xenia config files.
 - Game patches from the Xenia Canary patch collection **and** the

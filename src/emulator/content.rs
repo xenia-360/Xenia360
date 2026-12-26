@@ -190,7 +190,7 @@ pub fn install(content_root: &Path, package: &Path) -> Result<PathBuf, String> {
 
 /// Copy through a temporary file in the destination folder, so an interrupted
 /// copy never leaves a truncated package behind.
-fn copy_new(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy_new(from: &Path, to: &Path) -> Result<(), String> {
     let parent = to.parent().ok_or("Invalid destination")?;
     let mut pending = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     let mut source = fs::File::open(from).map_err(|e| format!("Could not open {}: {e}", from.display()))?;

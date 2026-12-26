@@ -36,6 +36,8 @@ feel like an actual gaming console operating system, not a generic emulator laun
 
 - Automatically discover games from user-selected directories.
 - Support ISO, XEX, XBLA, and Games on Demand formats supported by Xenia Canary.
+- Support Xbox LIVE Indie Games (XNA), which run only in Xenia Edge. Never start
+  one in Xenia Canary.
 - Automatically retrieve game covers, background artwork, descriptions, release
   dates, developers, publishers, genres, and compatibility information.
 - Identify games using their Xbox 360 Title IDs whenever possible.
@@ -116,10 +118,12 @@ src/
   library/
     scanner.rs       — game discovery from user directories (XEX/ISO/XBLA/GOD)
     titleid.rs       — Title ID extraction & normalization
+    indie.rs         — Xbox LIVE Indie Game packages (GameInfo.xml)
     metadata.rs      — async metadata/cover fetch (pluggable providers)
     cache.rs         — SQLite schema, artwork cache, playtime tracking
   emulator/
     xenia.rs         — detection, CLI arg construction, launch/monitor process
+    indie.rs         — what indie games need in Xenia Edge, and installing them
     config.rs        — global + per-game config handling (preserving user files)
   controller/
     xinput.rs        — native XInput (Windows) + fallback stub elsewhere

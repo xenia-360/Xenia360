@@ -180,7 +180,11 @@ pub fn download(
     if !info.is_title_update() || !info.title_id.eq_ignore_ascii_case(title_id) {
         return Err("XboxUnity sent a package for another game".into());
     }
-    if (!wanted_media.is_empty() && info.media_id != wanted_media) || info.content_id != update.hash {
+    // An update for something that never came on a disc (the XNA launcher)
+    // leaves its media ID empty, whatever XboxUnity lists; the content ID
+    // still says it is the listed package.
+    let other_media = !wanted_media.is_empty() && info.media_id != wanted_media && info.media_id != "00000000";
+    if other_media || info.content_id != update.hash {
         return Err("XboxUnity sent a different update than it listed".into());
     }
     if !content::header_intact(pending.path()) {

@@ -6,5 +6,6 @@ pub mod scanner;
 pub mod titleid;
 pub mod gamefile;
 pub mod gameinfo;
+pub mod indie;
 pub mod xboxunity;
 pub mod xex;

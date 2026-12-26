@@ -2,6 +2,38 @@
 
 > Newest entries first. Every agent session must append here.
 
+## 2026-12-26 — Xbox LIVE Indie Games (not released, version still 0.1.5)
+
+- Replaces the 2026-12-17 note that Edge can't run XBLIG: it can now. An
+  indie game is a package of type 2 for title 584E07D2 with a
+  `GameInfo.xml` inside (`src/library/indie.rs`). Needs Edge 20261126.0 or
+  newer, the oldest build checked. No indie support found in Canary's
+  source, so `game_build` always answers Edge for them and the Emulator row
+  is fixed.
+- `src/emulator/indie.rs` sets Edge up: Microsoft's SystemUpdate_17559
+  (111 MB, SHA-256 checked) laid out like Edge's own installer, then the
+  XNA update for the launcher (XboxUnity, 27 MB). System folders already
+  there are kept as `<name>.before-xenia360`.
+- `src/app/indie.rs`: Play on an indie game offers the setup if something
+  is missing, shows progress (Hide keeps it going), then starts the game if
+  the prompt is still open and the game still selected. Settings › Library
+  has "Install indie games" (row 27) and "Indie game support" (row 28).
+  The game page shows both states and removes an installed game.
+- Home has an Indie Games shelf when there are any; searching "indie" lists
+  them. Info and covers come from x360db only (TheGamesDB matches by name).
+- Saves live under 584E07D2 and start with the game's virtual Title ID:
+  `SaveOwner` in `emulator/saves.rs`. A one-component entry in a save
+  archive no longer panics the import.
+- XboxUnity lists a media ID for the XNA update but the file has none: an
+  empty media ID is accepted when the content ID matches.
+- Tests: 174 pass. Windows GNU check clean. Seen in an isolated session:
+  setup with the real downloads (about 25 s here), progress, Hide, search,
+  Remove, 1920×1080 and 1280×720. Edge 20261217.3 starts the launcher with
+  the update applied; the made-up package then stops with "missing or
+  corrupt", as expected.
+- Not tested: a real indie game, the file picker, saves from a real game,
+  anything on Windows. Edge issue #368: some games save empty files.
+
 ## 2026-12-17 — 0.1.5 released
 
 - Version 0.1.5: the Achievements section, Start plays / R3 switches the

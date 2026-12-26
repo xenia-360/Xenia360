@@ -12,6 +12,8 @@
 //!   restore (which backs up the current saves first).
 //! - `patches` — per-game patch files: lists every `[[patch]]` option, toggles
 //!   one option at a time, and downloads files from the Canary patch catalog.
+//! - `indie` — what indie games need in Xenia Edge: the console's system files
+//!   (with the XNA title launcher) and the launcher's update.
 //! - `close_gracefully` — request that the emulator close its window.
 
 pub mod config;
@@ -20,6 +22,7 @@ pub mod achievements;
 pub mod gamerpic;
 pub mod archive;
 pub mod content;
+pub mod indie;
 pub mod patches;
 pub mod saves;
 pub mod detect;

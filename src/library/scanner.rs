@@ -7,6 +7,8 @@
 //! - **XBLA**: an Xbox Live Arcade content package.
 //! - **GOD (Games on Demand)**: a header file (STFS/CON/LIVE magic) paired with
 //!   a `<name>.data` folder of part files. Xenia opens the header file directly.
+//! - **Indie (XBLIG)**: downloadable content of the XNA title launcher (see
+//!   `indie`). Only Xenia Edge runs these.
 //!
 //! Title IDs are read from the XEX2 execution-info header when possible:
 //! extracted games via their `default.xex`, ISOs via the GDFX disc-image
@@ -30,6 +32,8 @@ pub enum GameFormat {
     Xbla,
     /// Xenia's compressed disc archive (ZArchive, `.zar`).
     Zar,
+    /// Xbox LIVE Indie Game (XNA), run by the XNA title launcher.
+    Indie,
 }
 
 impl GameFormat {
@@ -40,6 +44,7 @@ impl GameFormat {
             GameFormat::God => "god",
             GameFormat::Xbla => "xbla",
             GameFormat::Zar => "zar",
+            GameFormat::Indie => "indie",
         }
     }
 }
@@ -54,6 +59,8 @@ pub struct FoundGame {
     pub title_id: Option<String>,
     /// Folder name hint used as a fallback display title.
     pub name_hint: String,
+    /// What an indie game's package says about it.
+    pub indie: Option<super::indie::IndieGame>,
 }
 
 /// Read enough of a file to parse its XEX2 header.
@@ -378,6 +385,7 @@ fn classify_entry(path: &Path) -> Option<FoundGame> {
             format: GameFormat::Extracted,
             title_id,
             name_hint,
+            indie: None,
         });
     }
 
@@ -397,6 +405,7 @@ fn classify_entry(path: &Path) -> Option<FoundGame> {
             format: GameFormat::Iso,
             title_id,
             name_hint: name.clone(),
+            indie: None,
         });
     }
 
@@ -415,18 +424,20 @@ fn classify_entry(path: &Path) -> Option<FoundGame> {
             format: GameFormat::Zar,
             title_id,
             name_hint: name.clone(),
+            indie: None,
         });
     }
 
     let extension = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
     if extension.as_deref().is_none_or(|ext| matches!(ext, "stfs" | "con" | "live" | "pirs")) {
-        let (format, title_id) = package_info(path)?;
+        let Some((format, title_id)) = package_info(path) else { return super::indie::found(path) };
         let stem = path.file_stem()?.to_string_lossy();
         return Some(FoundGame {
             launch_path: path.to_path_buf(),
             format,
             title_id: title_id.or_else(|| title_id_from_name(&stem)),
             name_hint: name,
+            indie: None,
         });
     }
 

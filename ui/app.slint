@@ -109,6 +109,7 @@ export struct GameEntry {
     released-text: string,     // "7 November 2008"
     patch-summary: string,     // "8 of 10 on" / "3 available" / "None"
     path-short: string,        // "…/Gears of War 2 [RF]/Gears of War 2 [RF].iso"
+    indie: bool,          // an Xbox LIVE Indie Game (Xenia Edge only)
 }
 
 /// One Guide menu row.
@@ -410,6 +411,8 @@ component DetailGrid inherits Rectangle {
     in property <int> first-index;
     in property <int> focus-index;
     in property <bool> hide-first-detail;
+    // The first setting can't be changed: shown without the ‹ › arrows.
+    in property <bool> first-fixed;
     in property <float> s: 1;
     callback row-clicked(int);
 
@@ -479,7 +482,7 @@ component DetailGrid inherits Rectangle {
                 height: parent.height;
                 // "Edge only" / "Canary only": not changeable on this build.
                 if root.kind == 0: Text {
-                    text: row.state == "Edge only" || row.state == "Canary only" ? row.state : "‹ " + row.state + " ›";
+                    text: (root.first-fixed && k == 0) || row.state == "Edge only" || row.state == "Canary only" ? row.state : "‹ " + row.state + " ›";
                     color: row.enabled ? nxe-theme.accent : nxe-theme.text-muted;
                     font-size: 14px * root.s;
                     vertical-alignment: center;
@@ -1072,7 +1075,8 @@ component GamePage inherits Rectangle {
                     : root.tab == 2 ? (root.game.patches.length == 0 ? "No Xenia patches exist for this game."
                         : root.game.patch-note == "" ? root.game.patch-summary
                         : root.game.patch-note + " · " + root.game.patch-summary)
-                    : root.tab == 3 ? "Xenia applies one title update at a time. Updates online come from XboxUnity; install DLC from your own files."
+                    : root.tab == 3 ? (root.game.indie ? "Indie games have no title updates or DLC of their own."
+                    : "Xenia applies one title update at a time. Updates online come from XboxUnity; install DLC from your own files.")
                     : root.saves-lead ? root.game.saves[0].detail
                     : root.game.saves.length > 1 ? "Restoring a backup replaces the game's current saves."
                     : "No saves here yet. Play the game, or import saves exported from another PC.";
@@ -1083,6 +1087,7 @@ component GamePage inherits Rectangle {
             if root.tab == 1: DetailGrid {
                 vertical-stretch: 1;
                 rows: root.game.settings-rows;
+                first-fixed: root.game.indie;
                 kind: 0;
                 cols: 3;
                 first-index: 3;
@@ -1428,6 +1433,13 @@ export component AppWindow inherits Window {
     // Button labels ("Update" / "Later" for the update prompt).
     in-out property <string> exit-yes-label: "Yes";
     in-out property <string> exit-no-label: "No";
+    // The prompt as a progress display: 0..1 shows a bar and one button, -1
+    // the question's two buttons.
+    in-out property <float> exit-bar: -1;
+    // Settings › Library: indie games in the library, and whether what they
+    // need is installed.
+    in property <string> indie-games: "Browse";
+    in property <string> indie-support: "Install";
     // Settings › Update Xenia360: this version and what the update is doing.
     in property <string> self-update: "";
     callback exit-decided(bool);
@@ -2705,7 +2717,8 @@ export component AppWindow inherits Window {
                                     xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     player-profile-setting.y, theme-setting.y, steam-setting.y,
                                 backup-profile-setting.y, import-profile-setting.y, gamerpic-setting.y,
-                                sounds-setting.y, self-update-setting.y, display-setting.y][self.focused-row];
+                                sounds-setting.y, self-update-setting.y, display-setting.y,
+                                indie-games-setting.y, indie-support-setting.y][self.focused-row];
                                 let margin = 12px * root.modal-scale;
                                 let below = top + 64px * root.modal-scale + margin - self.height;
                                 let above = top - margin;
@@ -3070,6 +3083,24 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 TouchArea { clicked => { root.settings-focus = 9; root.cycle-sort(); } }
+                            }
+                            indie-games-setting := OverrideRow {
+                                scale: root.modal-scale;
+                                label: "Install indie games (XBLIG)";
+                                value: root.indie-games;
+                                focused: root.settings-focus == 27;
+                                row-index: 27;
+                                click-activates: true;
+                                activated => { root.extra-setting-activated(self.row-index); }
+                            }
+                            indie-support-setting := OverrideRow {
+                                scale: root.modal-scale;
+                                label: "Indie game support";
+                                value: root.indie-support;
+                                focused: root.settings-focus == 28;
+                                row-index: 28;
+                                click-activates: true;
+                                activated => { root.extra-setting-activated(self.row-index); }
                             }
                             Rectangle {
                                 height: 26px * root.modal-scale;
@@ -3847,7 +3878,7 @@ export component AppWindow inherits Window {
 
         exit-panel := Rectangle {
             width: (root.exit-detail == "" ? 448px : 560px) * root.modal-scale;
-            height: (root.exit-detail == "" ? 178px : 236px) * root.modal-scale;
+            height: (root.exit-detail == "" ? 178px : root.exit-bar >= 0 ? 257px : 236px) * root.modal-scale;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2 + 10px * (1 - root.exit-progress) * root.modal-scale;
             opacity: root.exit-progress;
@@ -3877,10 +3908,23 @@ export component AppWindow inherits Window {
                     height: 44px * root.modal-scale;
                 }
 
+                if root.exit-bar >= 0: Rectangle {
+                    height: 8px * root.modal-scale;
+                    border-radius: self.height / 2;
+                    background: nxe-theme.bg-panel;
+                    clip: true;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * Math.min(1, root.exit-bar);
+                        background: nxe-theme.green-bright;
+                        animate width { duration: 200ms; }
+                    }
+                }
+
                 HorizontalLayout {
                     spacing: 10px * root.modal-scale;
-                    for label[i] in [root.exit-yes-label, root.exit-no-label]: Rectangle {
-                        private property <bool> focused: root.exit-yes-focused == (i == 0);
+                    for label[i] in root.exit-bar >= 0 ? [root.exit-yes-label] : [root.exit-yes-label, root.exit-no-label]: Rectangle {
+                        private property <bool> focused: root.exit-bar >= 0 || root.exit-yes-focused == (i == 0);
                         height: 46px * root.modal-scale;
                         min-width: 0px;
                         preferred-width: 0px;
@@ -3916,7 +3960,7 @@ export component AppWindow inherits Window {
                         key-label: root.native-controller-supported ? "A / Enter" : "Enter";
                         label: "Select";
                     }
-                    FooterHint {
+                    if root.exit-bar < 0: FooterHint {
                         scale: root.modal-scale;
                         key-label: root.native-controller-supported ? "B / Esc" : "Esc";
                         label: "Cancel";
