@@ -262,15 +262,26 @@ pub(crate) fn verify_digest(path: &Path, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+/// Edge's program was `xenia_edge.exe` in its Windows zip and is `xenia.exe`
+/// in newer ones (seen in 20261226.0). It is installed under the first name
+/// either way, which tells it apart from other Xenia builds.
+#[cfg(any(windows, test))]
 fn extract_edge_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let file = fs::File::open(archive_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    for name in ["xenia_edge.exe", "LICENSE"] {
+    let program = ["xenia_edge.exe", "xenia.exe"]
+        .into_iter()
+        .find(|name| archive.index_for_name(name).is_some())
+        .ok_or("The Xenia Edge download has no program in it")?;
+    let mut extract = |name: &str, to: &str| -> Result<(), String> {
         let mut entry = archive.by_name(name).map_err(|e| e.to_string())?;
-        let mut out = fs::File::create(dest_dir.join(name)).map_err(|e| e.to_string())?;
+        let mut out = fs::File::create(dest_dir.join(to)).map_err(|e| e.to_string())?;
         std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-    }
+        Ok(())
+    };
+    extract(program, "xenia_edge.exe")?;
+    // The license is kept alongside, but a build without it still works.
+    let _ = extract("LICENSE", "LICENSE");
     Ok(())
 }
 
@@ -309,6 +320,28 @@ mod tests {
              "size": 4054158}
         ]
     }"#;
+
+    #[test]
+    fn edge_zips_install_under_either_program_name() {
+        let zip_with = |names: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("edge.zip");
+            let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            for name in names {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(name.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            (dir, path)
+        };
+        for program in ["xenia_edge.exe", "xenia.exe"] {
+            let (dir, path) = zip_with(&["LICENSE", program]);
+            extract_edge_zip(&path, dir.path()).unwrap();
+            assert_eq!(fs::read(dir.path().join("xenia_edge.exe")).unwrap(), program.as_bytes());
+        }
+        let (dir, path) = zip_with(&["LICENSE"]);
+        assert!(extract_edge_zip(&path, dir.path()).is_err());
+    }
 
     #[test]
     fn parses_release_and_picks_platform_asset() {

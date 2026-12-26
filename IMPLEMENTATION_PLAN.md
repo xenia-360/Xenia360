@@ -227,7 +227,15 @@ state (native + Windows target) and a `PROGRESS.md` update.
 - [x] Install packages from Settings, remove them from the game page.
 - [x] Saves: back up, restore, export and import under the launcher's title.
 - [ ] Play a real indie game (only made-up packages were available so far).
-- [ ] Try the file picker and the setup on Windows.
+- [ ] Try the file picker on Windows.
+
+## Windows portable version (0.1.6)
+
+- [x] A second zip with the same program and `xenia360-portable.txt`, which
+      keeps all data in the folder, Xenia's storage folder included.
+- [x] Correct the saved paths when the folder moved or its drive letter
+      changed.
+- [ ] Try it on a real Windows PC (so far under Proton's Wine).
 
 ## Risk register
 

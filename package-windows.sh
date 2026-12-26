@@ -2,11 +2,17 @@
 # Cross-build the Windows release of Xenia360 on Linux (x86_64-pc-windows-gnu).
 #
 # Usage: ./package-windows.sh   → dist/xenia360-<version>-windows-x86_64.zip
+#                                 dist/xenia360-<version>-windows-x86_64-portable.zip
+#
+# Both hold the same program. The portable one adds xenia360-portable.txt,
+# which keeps everything in its own folder (src/portable.rs). The updater
+# downloads the plain zip for both, so keep both names.
 #
 # Needs the MinGW cross toolchain in ~/.cache/xenia360-build/mcross (see
 # PROGRESS.md "Toolchain bootstrap") and `rustup target add
 # x86_64-pc-windows-gnu`. The exe is self-contained: the UI, fonts and images
-# are compiled in; settings and the library live in %APPDATA%.
+# are compiled in; settings and the library live in %APPDATA%, or in the
+# portable version's own folder.
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./linux-build-env.sh
@@ -33,3 +39,12 @@ install -m 755 "${CARGO_TARGET_DIR:-target}/$TARGET/release/xenia360.exe" "$STAG
 install -m 644 LICENSE "$STAGE/LICENSE.txt"
 (cd dist && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', '.', sys.argv[1])" "$NAME")
 echo "==> Bundle: dist/$NAME.zip"
+
+PORTABLE="$NAME-portable"
+rm -rf "dist/$PORTABLE" "dist/$PORTABLE.zip"
+mkdir -p "dist/$PORTABLE"
+cp "$STAGE/xenia360.exe" "$STAGE/LICENSE.txt" "dist/$PORTABLE/"
+# Windows line endings, for Notepad.
+sed 's/$/\r/' packaging/windows/xenia360-portable.txt > "dist/$PORTABLE/xenia360-portable.txt"
+(cd dist && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', '.', sys.argv[1])" "$PORTABLE")
+echo "==> Bundle: dist/$PORTABLE.zip"

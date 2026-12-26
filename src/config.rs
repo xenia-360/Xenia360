@@ -184,10 +184,37 @@ impl AppSettings {
         }
     }
 
-    pub fn storage_override(&self, build: Build) -> Option<PathBuf> {
+    /// The storage folder this build gets from us at launch, instead of
+    /// finding its own: kept from an earlier install, or Xenia360's own
+    /// folder in portable mode (unless the build is portable itself).
+    pub fn managed_storage(&self, build: Build) -> Option<PathBuf> {
         self.install(build).portable_root.clone().or_else(|| {
+            let own = self.build_path(build).and_then(crate::emulator::profile::portable_root);
+            crate::portable::xenia_storage().filter(|_| own.is_none())
+        })
+    }
+
+    pub fn storage_override(&self, build: Build) -> Option<PathBuf> {
+        self.managed_storage(build).or_else(|| {
             self.build_path(build).and_then(crate::emulator::profile::portable_root)
         })
+    }
+
+    /// Replace the full paths `change` answers for; the rest stay.
+    pub fn rewrite_paths(&mut self, change: impl Fn(&std::path::Path) -> Option<PathBuf>) {
+        let paths = self
+            .library_dirs
+            .iter_mut()
+            .chain(&mut self.xenia_path)
+            .chain(&mut self.edge_path)
+            .chain(&mut self.canary_install.portable_root)
+            .chain(&mut self.edge_install.portable_root)
+            .chain(self.offline_profile.as_mut().map(|profile| &mut profile.content_root));
+        for path in paths {
+            if let Some(now) = change(path) {
+                *path = now;
+            }
+        }
     }
 
     pub fn load(cache: &Cache) -> Self {
@@ -213,10 +240,14 @@ pub struct InstalledBuild {
 
 /// Platform app-data directory for Xenia360.
 ///
+/// - Portable mode: `data` beside the program (see `portable`)
 /// - Windows: `%APPDATA%\Xenia360`
 /// - Linux: `$XDG_DATA_HOME/xenia360` or `~/.local/share/xenia360`
 /// - macOS: `~/Library/Application Support/Xenia360`
 pub fn app_data_dir() -> PathBuf {
+    if let Some(root) = crate::portable::root() {
+        return crate::portable::data_dir(root);
+    }
     if cfg!(windows) {
         if let Some(appdata) = std::env::var_os("APPDATA") {
             return PathBuf::from(appdata).join("Xenia360");

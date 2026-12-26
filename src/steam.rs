@@ -221,7 +221,7 @@ pub fn steam_root() -> Option<PathBuf> {
     {
         // `reg query HKCU\Software\Valve\Steam /v SteamPath` prints
         // "SteamPath    REG_SZ    c:/program files (x86)/steam".
-        let out = std::process::Command::new("reg")
+        let out = hidden_command("reg")
             .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
             .output()
             .ok()?;
@@ -291,11 +291,22 @@ pub fn shortcuts_file(account: &Path) -> PathBuf {
     account.join("config").join("shortcuts.vdf")
 }
 
+/// A console tool without its console window, which would flash over the
+/// dashboard and take the keyboard focus.
+#[cfg(windows)]
+fn hidden_command(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
 /// Is Steam running? (Changes must wait until it is closed.)
 pub fn steam_running() -> bool {
     #[cfg(windows)]
     {
-        std::process::Command::new("tasklist")
+        hidden_command("tasklist")
             .args(["/FI", "IMAGENAME eq steam.exe", "/NH"])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("steam.exe"))

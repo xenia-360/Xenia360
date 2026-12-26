@@ -96,7 +96,7 @@ pub fn detect_in(dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in dirs {
         for name in EXE_NAMES {
             let candidate = dir.join(name);
-            if is_launchable(&candidate) {
+            if is_launchable(&candidate) && !is_edge(&candidate) {
                 return Some(candidate);
             }
         }
@@ -124,7 +124,23 @@ pub fn is_edge(path: &Path) -> bool {
         let name = name.to_ascii_lowercase();
         name == "xenia_edge" || name == "xenia-edge" || name == "xenia_edge.exe"
             || (name.starts_with("xenia_edge_") && name.ends_with("_linux.appimage"))
+            || (name == "xenia.exe" && names_edge_config(path))
     })
+}
+
+/// Newer Edge zips call the program just `xenia.exe`, like other Xenia
+/// builds; the config file name inside it says which one it is.
+fn names_edge_config(path: &Path) -> bool {
+    const CONFIG: &[u8] = b"xenia-edge.config.toml";
+    std::fs::read(path).is_ok_and(|bytes| bytes.windows(CONFIG.len()).any(|part| part == CONFIG))
+}
+
+/// Portable mode looks only inside Xenia360's own folder.
+pub fn detect_portable(build: super::download::Build, dirs: &[PathBuf]) -> Option<PathBuf> {
+    match build {
+        super::download::Build::Canary => detect_in(dirs),
+        super::download::Build::Edge => detect_edge_in(dirs),
+    }
 }
 
 pub fn detect_edge() -> Option<PathBuf> {
@@ -132,6 +148,10 @@ pub fn detect_edge() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
         dirs.insert(0, PathBuf::from(home).join("Applications"));
     }
+    detect_edge_in(&dirs)
+}
+
+fn detect_edge_in(dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter().find_map(|dir| {
         std::fs::read_dir(dir).ok()?.flatten().filter_map(|entry| {
             let path = entry.path();
@@ -168,6 +188,19 @@ mod tests {
 
         std::fs::remove_file(&exe).ok();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tells_a_plain_edge_program_from_other_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("xenia.exe");
+        write_executable(&exe);
+        assert!(!is_edge(&exe));
+        assert_eq!(detect_in(&[dir.path().into()]), Some(exe.clone()));
+        std::fs::write(&exe, b"MZ..xenia-edge.config.toml\0..").unwrap();
+        assert!(is_edge(&exe) && is_xenia_exe(&exe));
+        assert_eq!(detect_in(&[dir.path().into()]), None);
+        assert_eq!(detect_edge_in(&[dir.path().into()]), Some(exe));
     }
 
     #[test]

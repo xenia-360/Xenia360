@@ -16,6 +16,7 @@ mod config;
 mod controller;
 mod emulator;
 mod library;
+mod portable;
 mod sound;
 mod selfupdate;
 mod steam;

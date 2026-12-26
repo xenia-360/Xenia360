@@ -146,9 +146,28 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("xenia360: failed to open database {}: {e}", db_path.display());
+            // A windowed program: without this it would just not appear.
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Xenia360")
+                .set_description(format!(
+                    "Xenia360 can't save its data in this folder:\n{}\n\n{e}{}",
+                    data_dir.display(),
+                    if crate::portable::root().is_some() {
+                        "\n\nUnpack the portable version to a folder you can write to, such as your Desktop, and start it there."
+                    } else {
+                        ""
+                    }
+                ))
+                .show();
             return;
         }
     };
+    if let Some(root) = crate::portable::root()
+        && let Err(e) = crate::portable::start(root, &cache)
+    {
+        eprintln!("xenia360: could not update the portable folder's paths: {e}");
+    }
 
     let settings = AppSettings::load(&cache);
 
@@ -181,6 +200,9 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
             continue;
         }
         let found = match build {
+            _ if let Some(root) = crate::portable::root() => {
+                emulator::detect::detect_portable(build, &[data_dir.join("xenia"), root.to_path_buf()])
+            }
             Build::Canary => emulator::detect::detect_xenia(&[data_dir.join("xenia")]),
             Build::Edge => emulator::detect::detect_edge(),
         };
@@ -4955,7 +4977,8 @@ fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
     // `target` cvar), options are cxxopts `--name=value`.
     let mut cmd = Command::new(&xenia);
     cmd.arg(&game_path);
-    let managed_portable = settings.install(build).portable_root.as_deref();
+    let managed_portable = settings.managed_storage(build);
+    let managed_portable = managed_portable.as_deref();
     if managed_portable.is_some() || settings.use_offline_profile {
         let storage = settings.storage_override(build);
         let paths = match emulator::profile::storage_paths(build, storage.as_deref()) {

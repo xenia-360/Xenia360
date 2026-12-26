@@ -312,6 +312,25 @@ impl Cache {
         Ok(())
     }
 
+    /// Replace the full paths (games, covers, backgrounds) `change` answers
+    /// for; the rest stay.
+    pub fn rewrite_paths(&self, change: impl Fn(&str) -> Option<String>) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for column in ["path", "cover_path", "background_path"] {
+            let rows = tx
+                .prepare(&format!("SELECT id, {column} FROM games WHERE {column} IS NOT NULL"))?
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (id, path) in rows {
+                if let Some(path) = change(&path) {
+                    // A game path is unique: one already listed there wins.
+                    tx.execute(&format!("UPDATE OR IGNORE games SET {column} = ?2 WHERE id = ?1"), (id, path))?;
+                }
+            }
+        }
+        tx.commit()
+    }
+
     /// Persist per-game emulator overrides (JSON blob from
     /// `emulator::config::GameOverrides::to_json`).
     pub fn set_overrides(&self, id: i64, json: &str) -> rusqlite::Result<()> {

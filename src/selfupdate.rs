@@ -6,7 +6,8 @@
 //! as `package-windows.sh` / `package-linux.sh` name them) is downloaded
 //! next to the running executable and checked against GitHub's sha256
 //! digest. Only the executable is taken from it: settings, the library and
-//! artwork live in the data folders, not beside the program.
+//! artwork live in the data folders. The portable version updates the same
+//! way: its marker and `data` folder are beside the program and stay.
 //!
 //! A running program can be renamed but (on Windows) not overwritten, so the
 //! swap renames the running `xenia360(.exe)` to `xenia360(.exe).old` and puts

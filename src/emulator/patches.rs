@@ -62,10 +62,10 @@ pub fn folders(settings: &AppSettings) -> Result<(PathBuf, Option<PathBuf>), Str
 /// The patch folders of one build (a game can be set to the other one).
 pub fn folders_for(settings: &AppSettings, build: crate::emulator::download::Build) -> Result<(PathBuf, Option<PathBuf>), String> {
     let startup = settings.storage_override(build);
-    let storage = match &settings.install(build).portable_root {
+    let storage = match settings.managed_storage(build) {
         // The launcher explicitly passes this root to preserve the portable
         // config. Any relocated content/cache paths are passed separately.
-        Some(root) => root.clone(),
+        Some(root) => root,
         None => super::profile::storage_paths(build, startup.as_deref())?.storage,
     };
     let patches = storage.join("patches");

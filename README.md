@@ -89,10 +89,18 @@ straight from the folder. Tested on KDE Plasma (Wayland) and Bazzite.
 anywhere and run `xenia360.exe`. The Windows build is new and has not been through a full test pass
 yet, so please [report anything that misbehaves](https://github.com/xenia-360/Xenia360/issues).
 
+**Windows, portable**: download `xenia360-<version>-windows-x86_64-portable.zip` instead to keep
+everything in one folder: your library, settings, the emulators, and their settings and saves. Put
+games in its `Games` folder and they come along too. Close Xenia360, then move or copy the folder
+anywhere, even to a USB drive or another PC. It updates itself like the normal version. Unpack it
+somewhere you can write to, so not in `Program Files`. Xenia needs Microsoft's Visual C++ runtime on
+each PC you use; Xenia Edge offers to install it if it is missing.
+
 On first start, open **Settings** to add your game folders and install Xenia Canary or Edge.
 
 Your library, artwork cache and settings are stored in `~/.local/share/xenia360` (Linux) or
-`%APPDATA%\Xenia360` (Windows). Xenia's own settings and saves are left where Xenia keeps them.
+`%APPDATA%\Xenia360` (Windows). Xenia's own settings and saves are left where Xenia keeps them. The
+portable version keeps all of it in its own `data` folder.
 
 ## Building from source
 
@@ -110,7 +118,7 @@ on immutable systems such as Bazzite:
 
 - `./run-linux.sh`: build and run
 - `./package-linux.sh [--install]`: release bundle in `dist/`, optionally installed for your user
-- `./package-windows.sh`: cross-build the Windows zip from Linux with MinGW
+- `./package-windows.sh`: cross-build the Windows zips (normal and portable) from Linux with MinGW
 - `./verify.sh`: checks and tests for Linux and Windows
 
 HD covers and backgrounds from [TheGamesDB](https://thegamesdb.net) need an API key. Set

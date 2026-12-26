@@ -1,0 +1,11 @@
+Xenia360, portable version
+
+Keep this file next to xenia360.exe. While it is here, everything stays in
+this folder, and you can move the folder anywhere, even to another PC.
+
+  Games   put your games here
+  data    your library, settings, the emulators and your saves
+
+Close Xenia360 before you move or copy the folder. To back everything up,
+copy the whole folder. If you delete this file, Xenia360 uses the normal
+Windows folders instead and starts with an empty library.

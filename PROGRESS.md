@@ -2,7 +2,42 @@
 
 > Newest entries first. Every agent session must append here.
 
-## 2026-12-26 — Xbox LIVE Indie Games (not released, version still 0.1.5)
+## 2026-12-26 — 0.1.6: Windows portable version, Edge install fix
+
+- **Portable mode** (`src/portable.rs`), on when `xenia360-portable.txt` is
+  beside the program. Not Xenia's `portable.txt`, which can already sit next
+  to a normal Xenia360. Data goes to `data/`; Xenia gets `data/xenia-storage`
+  as `--storage_root` (`AppSettings::managed_storage`) unless the chosen
+  build is portable itself; auto-detection looks only inside the folder; the
+  first start makes `Games/` the library folder.
+- The database holds full paths. The folder's place is saved
+  (`portable-root`); when it differs at startup, paths that were inside it
+  are rewritten in the games table and the settings. Games outside the
+  folder keep their paths.
+- `package-windows.sh` makes both zips from one build. The updater asks for
+  the plain `-windows-x86_64.zip` for both, so that name must stay.
+- If the data folder can't be written, a message box says so instead of the
+  program just not appearing.
+- **Fixed: Xenia Edge could not be installed on Windows.** Its zip now calls
+  the program `xenia.exe` (seen in 20261226.0), not `xenia_edge.exe`. Both
+  work and are installed as `xenia_edge.exe`. A plain `xenia.exe` counts as
+  Edge when it contains `xenia-edge.config.toml`.
+- Fixed: opening Settings on Windows flashed a console window (`reg`, and
+  `tasklist` for the Steam shortcut) that took the keyboard focus. Both now
+  start with CREATE_NO_WINDOW.
+- Tests: 180 pass on Linux. The Windows build ran for the first time, under
+  GE-Proton11-16's Wine with its own prefix: 175 of 176 Windows tests
+  pass; `backs_up_only_changes…` fails because Wine's
+  CopyFileEx reports 0 bytes (the copies are right). In the app: first start
+  finds the games, Edge + system files + XNA update install inside the
+  folder, no files outside it, and after moving P:\Xenia360 to
+  Q:\New Place\X360 the library, cover, emulator and play history are kept
+  and Edge logs its storage root in the new place. Edge then stops at its
+  own prompt for a newer Visual C++ runtime.
+- To run it again: Wine maps mounted drives into a new prefix. Remove those
+  `dosdevices` links first and never test on their letters.
+
+## 2026-12-26 — Xbox LIVE Indie Games (0.1.6)
 
 - Replaces the 2026-12-17 note that Edge can't run XBLIG: it can now. An
   indie game is a package of type 2 for title 584E07D2 with a

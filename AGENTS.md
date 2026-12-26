@@ -129,6 +129,7 @@ src/
     xinput.rs        — native XInput (Windows) + fallback stub elsewhere
     keyboard.rs      — on-screen keyboard controller navigation
   config.rs          — application settings persistence
+  portable.rs        — portable mode: all data in the program's own folder
   assets/            — bundled UI assets (fonts, images)
 ```
 
